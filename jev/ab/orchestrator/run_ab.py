@@ -97,6 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
                       'screen)')
   g.add_argument('--q2-group-none', type=_bool, default=None,
                  help='v8 session override: grouped Q2 offers the none option in every group')
+  g.add_argument('--a-format', choices=('short', 'long'), default=None,
+                 help='v8 session override (2026-12-10): A section text; long = no length limits, '
+                      'Observation first (raise the engine\'s --a-max-new-tokens with it)')
   g.add_argument('--app-q2', type=_bool, default=False,
                  help='v8: open_app without an Argument -> B picks the app from the app list (not masked)')
   g.add_argument('--keep-ime-labels', default='Delete', help='comma-separated; "" = none')
@@ -152,6 +155,8 @@ def session_overrides(args) -> dict:
     out['b_context'] = args.b_context
   if getattr(args, 'q2_group_none', None) is not None:
     out['q2_group_none'] = bool(args.q2_group_none)
+  if getattr(args, 'a_format', None):
+    out['a_format'] = args.a_format
   return out
 
 

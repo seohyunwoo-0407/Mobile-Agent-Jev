@@ -142,7 +142,9 @@ scripts/ab_s1.sh --run-name s1_dry --synthetic --dry-run     # GPU 없이 구조
 # 1) A->B 엔진 (모델 1개, A와 B가 같은 모델)
 #    --backend recompute : 호출마다 전체 재계산 (S2)
 #    --backend a_kv      : A가 만든 KV를 남겨 B가 이어서 읽음 (v8, B prefill 약 0.65s -> 0.08s)
-scripts/ab_start_engine.sh --gpu 3 --port 8051 --run-dir results/ab/run1 --backend a_kv
+#    -- 뒤는 엔진 인자. v2(현재 최선): A token 상한 1024 (A 분량 제한 없음과 함께)
+scripts/ab_start_engine.sh --gpu 5 --port 8051 --run-dir results/ab/run1 --backend a_kv \
+    -- --a-max-new-tokens 1024 --a-max-new-tokens-first 1024
 
 # 2) 에뮬레이터
 scripts/start_emulator.sh --avd AndroidWorldAvd --console-port 5562 --grpc-port 8562 \
@@ -152,7 +154,7 @@ scripts/start_emulator.sh --avd AndroidWorldAvd --console-port 5562 --grpc-port 
 scripts/ab_run.sh --run-name run1 --engine-url http://127.0.0.1:8051 \
     --console-port 5562 --grpc-port 8562 \
     --tasks AudioRecorderRecordAudio,CameraTakePhoto \
-    -- --b-context after_a --q2-group-none true --app-q2 true
+    -- --b-context after_a --q2-group-none true --app-q2 true --a-format long
 
 # 4) 실시간 보기 (다른 터미널, 읽기만 함)
 python jev/ab/tools/watch_ab.py results/ab/run1 --all          # --full: A 출력 전체
@@ -170,6 +172,7 @@ scripts/ab_stop_engine.sh results/ab/run1
 | `--b-context trunk\|after_a` | `trunk` | `after_a`: B를 A의 turn 바로 뒤에서 물음 → B가 화면을 봄. `a_kv` backend와 함께 쓰면 화면 KV를 다시 계산하지 않음 |
 | `--app-q2 true` | false | A가 open_app을 쓰고 Argument를 비우면, mask로 home이 되는 대신 B가 앱 20개 목록에서 고름 |
 | `--q2-group-none true` | 엔진 기본(off) | 후보 26개 초과 시 묶음마다 "해당 없음"을 넣고, 요소를 고른 묶음끼리만 결승(결승엔 "해당 없음" 없음) |
+| `--a-format short\|long` | `short` | `long`: A 지시문에서 분량 제한(40단어, 2문장)을 빼고 Observation을 Status 앞에 씀. 엔진 `--a-max-new-tokens 1024`와 함께 사용 (v2, 예: `checks/ab/v8/run_devcheck10.sh`) |
 | `--q2-none true\|false` | true | Q2에 "none of the elements above matches" 선택지 |
 | `--fallback-operator true` | false | Q2 확신이 낮으면 화면 좌표를 생성하는 operator 호출 |
 | `--replan-policy every_step\|shadow\|rules` | `every_step` | A 생략 실험(v5, 현재 사용 안 함) |

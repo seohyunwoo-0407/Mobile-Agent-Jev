@@ -18,6 +18,7 @@ IMAGE_PREPROC_MODES = ("ma3_client", "raw")
 # no screen. 'after_a': right after A's own turn (trunk + screen + A instruction + A output), so B sees the
 # screen; in S3 the screen KV that A computed is reused, so only the cands + question are new.
 B_CONTEXTS = ("trunk", "after_a")
+A_FORMATS = ("short", "long")      # v8 (2026-12-10); same as prompts.A_FORMATS
 
 
 @dataclass
@@ -74,6 +75,9 @@ class EngineConfig:
     # taken); none only if every group chose none. Off = v4 (none only in the play-off).
     # Session override 'q2_group_none'.
     q2_group_none: bool = False
+    # v8 (user, 2026-12-10): A's section text. 'short' = v8 (length limits, Status first); 'long' = no
+    # length limits, Observation first (prompts.a_instruction_text_long). Session override 'a_format'.
+    a_format: str = "short"
     # --- open sessions left behind by a killed client (review fix; matters for S3, where each open
     # session holds its trunk KV): on every open_session, sessions idle longer than
     # session_idle_ttl_s are closed, then the least recently used ones beyond max_sessions - 1.
@@ -95,6 +99,8 @@ class EngineConfig:
             raise ValueError("max_group_size must be >= 2 (or None)")
         if self.b_context not in B_CONTEXTS:
             raise ValueError(f"b_context must be one of {B_CONTEXTS}, got {self.b_context!r}")
+        if self.a_format not in A_FORMATS:
+            raise ValueError(f"a_format must be one of {A_FORMATS}, got {self.a_format!r}")
         if int(self.max_sessions) < 1:
             raise ValueError("max_sessions must be >= 1")
         if float(self.session_idle_ttl_s) <= 0:
@@ -112,6 +118,7 @@ class SessionConfig:                     # per-session overrides of alphabet / q
     q2_none: bool = True                 # v4
     b_context: str = "trunk"             # v8
     q2_group_none: bool = False          # v8
+    a_format: str = "short"              # v8 (2026-12-10)
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -121,10 +128,11 @@ class SessionConfig:                     # per-session overrides of alphabet / q
         return SessionConfig(alphabet=d["alphabet"], q1_candidates=d["q1_candidates"],
                              reverse_check=bool(d["reverse_check"]), q2_none=bool(d.get("q2_none", True)),
                              b_context=str(d.get("b_context", "trunk")),
-                             q2_group_none=bool(d.get("q2_group_none", False)))
+                             q2_group_none=bool(d.get("q2_group_none", False)),
+                             a_format=str(d.get("a_format", "short")))
 
 
-OVERRIDE_KEYS = ("alphabet", "q1_candidates", "reverse_check", "q2_none", "b_context", "q2_group_none")
+OVERRIDE_KEYS = ("alphabet", "q1_candidates", "reverse_check", "q2_none", "b_context", "q2_group_none", "a_format")
 
 
 def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
@@ -135,7 +143,7 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
         raise ValueError(f"unknown session override(s): {bad}; allowed: {list(OVERRIDE_KEYS)}")
     sc = SessionConfig(alphabet=cfg.alphabet, q1_candidates=cfg.q1_candidates, reverse_check=cfg.reverse_check,
                        q2_none=bool(cfg.q2_none), b_context=str(cfg.b_context),
-                       q2_group_none=bool(cfg.q2_group_none))
+                       q2_group_none=bool(cfg.q2_group_none), a_format=str(cfg.a_format))
     if ov.get("alphabet") is not None:
         sc.alphabet = str(ov["alphabet"])
     if ov.get("q1_candidates") is not None:
@@ -158,8 +166,12 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
         if not isinstance(ov["q2_group_none"], bool):
             raise ValueError("q2_group_none must be a boolean")
         sc.q2_group_none = ov["q2_group_none"]
+    if ov.get("a_format") is not None:
+        if ov["a_format"] not in A_FORMATS:
+            raise ValueError(f"a_format must be one of {A_FORMATS}")
+        sc.a_format = str(ov["a_format"])
     return sc
 
 
 __all__ = ["EngineConfig", "SessionConfig", "session_config", "J_ROOT", "BACKENDS",
-           "Q1_CANDIDATE_MODES", "IMAGE_PREPROC_MODES", "OVERRIDE_KEYS", "B_CONTEXTS"]
+           "Q1_CANDIDATE_MODES", "IMAGE_PREPROC_MODES", "OVERRIDE_KEYS", "B_CONTEXTS", "A_FORMATS"]

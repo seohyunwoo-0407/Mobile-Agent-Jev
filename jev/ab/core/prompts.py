@@ -183,11 +183,25 @@ def image_segment_text(n_pad: int) -> str:
 A_FIELD_ORDER = ("status", "next", "argument", "then", "observation", "plan")
 A_FIELD_HEADERS = {"status": "### Status ###", "next": "### Next ###", "argument": "### Argument ###",
                    "then": "### Then ###", "observation": "### Observation ###", "plan": "### Plan ###"}
+# v8 session option a_format (user, 2026-12-10: "A의 분량 제한 없애자, Plan도 안잃도록"): 'short' = the v8 text
+# above (word / sentence limits, Status first); 'long' = no length limits and Observation first, so A
+# describes the screen before it decides Status. The engine raises A's token cap for this run, so the
+# Plan (still last) is not cut.
+A_FORMATS = ("short", "long")
+A_FIELD_ORDER_LONG = ("observation", "status", "next", "argument", "then", "plan")
+
+
+def a_field_order(a_format: str = "short") -> tuple:
+  return A_FIELD_ORDER_LONG if a_format == "long" else A_FIELD_ORDER
+
+
 THEN_MAX = 3
 NOT_CHECKED_TEXT = "not checked: the planner did not look at this screen."
 
 
-def a_instruction_text(k: int) -> str:
+def a_instruction_text(k: int, a_format: str = "short") -> str:
+  if a_format == "long":
+    return a_instruction_text_long(k)
   first = k == 1
   obs = ("What the starting screen shows, in at most 2 sentences." if first else
          "Whether the actions after your previous Update worked and what changed on the screen, in at most "
@@ -216,6 +230,40 @@ def a_instruction_text(k: int) -> str:
       "### Plan ###\n"
       f"{plan}\n"
       f"Write nothing else and never leave a blank line between sections. Keep the update short: {length}. "
+      "If the last two actions did not work, do something different instead of repeating them. "
+      "If the request is a question, as soon as you know the answer, put it in Argument and set Status to done."
+  )
+
+
+def a_instruction_text_long(k: int) -> str:
+  """a_format 'long': the v8 sections without word / sentence limits, Observation first."""
+  first = k == 1
+  obs = ("Describe what the starting screen shows that matters for the request." if first else
+         "Check the current screen carefully: did the actions after your previous Update work, and what "
+         "changed on the screen? Say what you actually see; do not assume an action worked. "
+         "Also write down any value that will be needed later, because past screens are not kept. "
+         "If an earlier Update was wrong, correct it here.")
+  plan = ("The full plan as numbered sub-goals." if first else
+          "Write exactly: unchanged. Only if the plan must change, write the full new plan instead.")
+  return (
+      "### Your turn: planner ###\n"
+      "You are the planner. The image above is the current screen. Read the request and the steps so far, "
+      f"look at the screen, and write Update {k} in exactly this format, with the five sections in this order "
+      "and no blank lines:\n"
+      "### Observation ###\n"
+      f"{obs}\n"
+      "### Status ###\n"
+      "Based on the Observation: continue, done (the request is fully completed, as the screen shows) or "
+      "infeasible (the request cannot be completed).\n"
+      "### Next ###\n"
+      "One sentence: the single action to do now. Name the element exactly as it is written on the screen. "
+      "If it has no text, describe its icon and give its position as (x, y).\n"
+      "### Argument ###\n"
+      "Only when Next is a type, open_app or answer action: the text to type, the app name, or the answer. "
+      "For any other action write exactly: none\n"
+      "### Plan ###\n"
+      f"{plan}\n"
+      "Write nothing else and never leave a blank line between sections. "
       "If the last two actions did not work, do something different instead of repeating them. "
       "If the request is a question, as soon as you know the answer, put it in Argument and set Status to done."
   )

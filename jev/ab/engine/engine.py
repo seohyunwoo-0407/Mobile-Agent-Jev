@@ -397,7 +397,7 @@ class AbEngine:
     # ------------------------------------------------------------------------------------------
     def build_a_branch(self, sess: Session, step: int, image_path) -> Branch:
         self._check_next_step(sess, step)
-        return build_a(self.st, sess.trunk, step, self._image(image_path))
+        return build_a(self.st, sess.trunk, step, self._image(image_path), a_format=sess.config.a_format)
 
     def build_op_branch(self, sess: Session, step: int, image_path, action_type: str) -> Branch:
         self._check_pending(sess, step)
@@ -451,7 +451,7 @@ class AbEngine:
             return {}
         delta = next(s for s in sess.pending if s.kind == "delta")
         img = sess.pending_image
-        return {"a_turn": a_turn_segments(self.st, step, img.n_pad, delta), "image": img}
+        return {"a_turn": a_turn_segments(self.st, step, img.n_pad, delta, sess.config.a_format), "image": img}
 
     # ------------------------------------------------------------------------------------------
     # call records
@@ -522,7 +522,8 @@ class AbEngine:
 
     def _run_a_inputs(self, sess: Session, step: int, img, t0: float, extractor_version=None,
                       max_new_tokens: int | None = None) -> dict:
-        br = build_a(self.st, sess.trunk, step, img)
+        br = build_a(self.st, sess.trunk, step, img, a_format=sess.config.a_format)
+        order = P.a_field_order(sess.config.a_format)
         rec = self._record(sess, br, agent="A", extractor_version=extractor_version)
         rec["image"] = self._image_log(img)
         if img.n_pad != EXPECTED_PADS_1080x2400:
@@ -556,7 +557,7 @@ class AbEngine:
             n_ws += 1
         text = self.st.decode(gen, skip_special_tokens=True)
         truncated = finish == "length"
-        fields: AFields = parse_a(text, truncated=truncated)
+        fields: AFields = parse_a(text, truncated=truncated, order_fields=order)
         content_tokens = 0
         for v in (fields.observation, fields.plan, fields.next,
                   fields.argument_raw if fields.argument_raw is not None else fields.argument, fields.status_raw):
@@ -570,10 +571,11 @@ class AbEngine:
         gen_kept = len(delta)
         n_leak = 0
         if self.cfg.a_trim_leaks:
-            delta, n_leak = self._trim_leak(delta)
+            delta, n_leak = self._trim_leak(delta, order)
             gen_kept = len(delta)
         repair = {"leak_trimmed_tokens": n_leak, "gen_kept_tokens": gen_kept, "status_completion": None}
-        final_fields = parse_a(self.st.decode(delta, skip_special_tokens=True), truncated=truncated) \
+        final_fields = parse_a(self.st.decode(delta, skip_special_tokens=True), truncated=truncated,
+                               order_fields=order) \
             if n_leak else fields
         rec.update({
             "output_tokens": len(gen), "output_token_ids": gen, "output_text": text, "finish_reason": finish,
@@ -596,7 +598,8 @@ class AbEngine:
             repair["status_completion"] = {"call_id": comp["record"]["call_id"], "forced_ids": comp["forced_ids"],
                                            "completion_ids": comp["completion_ids"], "status": comp["status"]}
             delta = delta + comp["forced_ids"] + comp["completion_ids"]
-            final_fields = parse_a(self.st.decode(delta, skip_special_tokens=True), truncated=False)
+            final_fields = parse_a(self.st.decode(delta, skip_special_tokens=True), truncated=False,
+                                   order_fields=order)
         if n_leak:
             final_fields.parse_errors.append("leak_trimmed")
         if repair["status_completion"] is not None:
@@ -620,7 +623,7 @@ class AbEngine:
     _LEAK_RE = re.compile(r"\n(?:Action \d+:|Update \d+:|### Your turn)")
 
     @staticmethod
-    def _leak_search_start(text: str) -> int | None:
+    def _leak_search_start(text: str, order: tuple = P.A_FIELD_ORDER) -> int | None:
         """Where a copied trunk line starts to count as a leak, or None (no field header).
 
         v4 (field order Status, Next, Argument, Observation, Plan): the first header of the latest field
@@ -635,13 +638,13 @@ class AbEngine:
         pos = 0
         for i, line in enumerate(lines):
             h = header_of(line.rstrip("\r\n"))
-            if h is not None and h[0] in P.A_FIELD_ORDER:
+            if h is not None and h[0] in order:
                 heads["canonical" if h[1] == "canonical" else "other"].setdefault(h[0], (i, pos, h[2]))
             pos += len(line)
         found = heads["canonical"] or heads["other"]
         if not found:
             return None
-        last = max(found, key=P.A_FIELD_ORDER.index)
+        last = max(found, key=order.index)
         i, pos, rest = found[last]
         if not rest.strip():                       # value starts on a later line: protect its first line
             j = i + 1
@@ -654,11 +657,11 @@ class AbEngine:
             i = j
         return pos + len(lines[i].rstrip("\r\n"))   # pos = start of the protected line i
 
-    def _trim_leak(self, delta: list[int]) -> tuple[list[int], int]:
+    def _trim_leak(self, delta: list[int], order: tuple = P.A_FIELD_ORDER) -> tuple[list[int], int]:
         """Cuts `delta` before the first copy of a trunk line format after the first value line of the
         last real field (v4: normally the Plan; see _leak_search_start). No re-tokenisation."""
         text = self.st.decode(delta, skip_special_tokens=True)
-        start = self._leak_search_start(text)
+        start = self._leak_search_start(text, order)
         if start is None:
             return delta, 0
         m = self._LEAK_RE.search(text, start)

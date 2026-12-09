@@ -163,6 +163,47 @@ def main():
     eng.close_session(sg.session_id)
     out["group_none"] = {"n30_all_none": d.to_dict()}
 
+    # 6. a_format 'long' (2026-12-10): no length limits, Observation first -----------------------------
+    from jev.ab.core.parse_a import parse_a
+
+    class LongFakeBackend(FakeBackend):
+        def a_text(self, step):
+            plan = "1. Look at the screen. 2. Finish." if step == 0 else "unchanged"
+            return (f"### Observation ###\nFake observation for step {step}.\n### Status ###\ncontinue\n"
+                    f"### Next ###\nClick the first element.\n### Argument ###\nnone\n### Plan ###\n{plan}\n"
+                    f"Action 2: leaked trunk line")
+
+    ck.ok("default a_format short", cfg.a_format == "short")
+    eng.backend = LongFakeBackend(st, 9)
+    sl = eng.open_session(dict(meta, episode_dir="a_long"), {"a_format": "long", "b_context": "after_a"})
+    rl = eng.run_a(sl, 0, img_path)
+    instr = seg_text(st, rl["record"], "a_instr")
+    ck.ok("long A text: Observation section first, no word / sentence limits",
+          instr.index("### Observation ###") < instr.index("### Status ###") < instr.index("### Plan ###")
+          and "40 words" not in instr and "2 sentences" not in instr, instr)
+    f = rl["fields"]
+    ck.ok("long A output parsed with the long order: no field_order error, leak after Plan trimmed",
+          "field_order" not in f.parse_errors and f.status == "continue" and f.plan_state == "written"
+          and rl["record"]["a"]["repair"]["leak_trimmed_tokens"] > 0
+          and "Action 2" not in st.decode(sl.pending[1].ids), (f.parse_errors, rl["record"]["a"]["repair"]))
+    d1l, r1l = eng.run_q1(sl, 0, synthetic_candidates(5), False)
+    ck.ok("after_a + long: B's a_instr is the long text", seg_text(st, r1l[0], "a_instr") == instr)
+    eng.close_session(sl.session_id)
+    short_text = FakeBackend(st, 9).a_text(1)
+    ck.ok("short-order text under the long order -> field_order error (and vice versa ok)",
+          "field_order" in parse_a(short_text, order_fields=P.A_FIELD_ORDER_LONG).parse_errors
+          and "field_order" not in parse_a(short_text).parse_errors)
+    cut = parse_a("### Observation ###\nx\n### Status ###\ncontinue\n### Next ###\nClick", truncated=True,
+                  order_fields=P.A_FIELD_ORDER_LONG)
+    ck.ok("long order cut in Next: Next, Argument, Then, Plan lost", cut.cut_fields == ["next", "argument", "then",
+                                                                                      "plan"], cut.cut_fields)
+    try:
+        from jev.ab.engine.config import session_config
+        session_config(cfg, {"a_format": "medium"})
+        ck.ok("bad a_format refused", False)
+    except ValueError:
+        ck.ok("bad a_format refused", True)
+
     write_json("../v8/engine_v8_cpu.json", {"checks": ck.summary(), "decisions": out})
     print(f"{len(ck.rows) - ck.n_fail}/{len(ck.rows)} checks passed")
     return 1 if ck.n_fail else 0

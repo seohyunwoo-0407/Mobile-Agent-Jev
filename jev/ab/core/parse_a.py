@@ -150,7 +150,8 @@ def _plan_word(v: str) -> str:
   return " ".join(v.split()).lower().strip(_PUNCT)
 
 
-def parse_a(text: str, truncated: bool = False) -> AFields:
+def parse_a(text: str, truncated: bool = False, order_fields: tuple = FIELDS) -> AFields:
+  """order_fields: the expected section order (v8 a_format 'long': prompts.A_FIELD_ORDER_LONG)."""
   errors = []
   text = text or ""
   if not text.strip():
@@ -219,7 +220,7 @@ def parse_a(text: str, truncated: bool = False) -> AFields:
   for name in REQUIRED:
     if name not in values:
       errors.append(f"missing:{name}")
-  if [f for f in FIELDS if f in order] != order:
+  if [f for f in order_fields if f in order] != order:
     errors.append("field_order")
 
   status_raw = values.get("status")
@@ -238,9 +239,9 @@ def parse_a(text: str, truncated: bool = False) -> AFields:
     last = last_header[0]
     if last is not None:
       cut.append(last)
-      after = FIELDS[FIELDS.index(last) + 1:]
+      after = order_fields[order_fields.index(last) + 1:]
     else:
-      after = FIELDS
+      after = order_fields
     cut += [f for f in after if f not in values and f not in cut]
     if any(f in REQUIRED for f in cut):
       errors.append("truncated")

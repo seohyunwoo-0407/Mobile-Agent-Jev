@@ -191,11 +191,12 @@ def action_segment(st: SegTokenizer, step: int, action_desc: str) -> Segment:
     return text_segment(st, "action", step, P.action_segment_text(step + 1, action_desc))
 
 
-def a_turn_segments(st: SegTokenizer, step: int, n_pad: int, delta: Segment) -> list[Segment]:
+def a_turn_segments(st: SegTokenizer, step: int, n_pad: int, delta: Segment, a_format: str = "short"
+                    ) -> list[Segment]:
     """v8 (b_context 'after_a'): A's branch after the trunk (image, a_instr, tail), A's output ids (the
     staged delta segment), and B_TURN_TEXT, which closes A's turn and opens B's user turn."""
     return [image_segment(st, n_pad, step),
-            text_segment(st, "a_instr", step, P.a_instruction_text(step + 1)),
+            text_segment(st, "a_instr", step, P.a_instruction_text(step + 1, a_format)),
             tail_segment(st, step),
             Segment(kind="a_output", step=step, ids=list(delta.ids), text=delta.text),
             text_segment(st, "b_turn", step, P.B_TURN_TEXT)]
@@ -235,12 +236,12 @@ def reverse_option_lines(text: str, letters: str, n: int) -> tuple[str, list[int
 # ------------------------------------------------------------------------------------------
 # branch builders (no model call)
 # ------------------------------------------------------------------------------------------
-def build_a(st: SegTokenizer, trunk: list[Segment], step: int, image: ImageInputs | None, n_pad: int | None = None
-            ) -> Branch:
+def build_a(st: SegTokenizer, trunk: list[Segment], step: int, image: ImageInputs | None, n_pad: int | None = None,
+            a_format: str = "short") -> Branch:
     n = image.n_pad if image is not None else int(n_pad or 0)
     T = seg_len(trunk)
     segs = list(trunk) + [image_segment(st, n, step),
-                          text_segment(st, "a_instr", step, P.a_instruction_text(step + 1)),
+                          text_segment(st, "a_instr", step, P.a_instruction_text(step + 1, a_format)),
                           tail_segment(st, step)]
     return Branch(kind="A", step=step, segments=segs, trunk_len=T, shared_len=T, image=image, labels=None,
                   label_ids=None, n_trunk_segments=len(trunk), meta={"question": None})

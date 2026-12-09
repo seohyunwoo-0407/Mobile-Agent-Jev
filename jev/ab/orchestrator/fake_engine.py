@@ -264,7 +264,9 @@ class FakeEngineClient:
       _raise(spec['raise'])
     text = spec if isinstance(spec, str) else spec['text']
     finish = 'stop' if isinstance(spec, str) else spec.get('finish_reason', 'stop')
-    fields = parse_a(text, truncated=(finish == 'length'))
+    from jev.ab.core.prompts import a_field_order  # pylint: disable=import-outside-toplevel
+    fields = parse_a(text, truncated=(finish == 'length'),
+                     order_fields=a_field_order(sess.config.get('a_format') or 'short'))
     out_tok = _ntok(text) + 1
     delta = _ntok(text)
     image = {'path': image_path, 'sha256': sha, 'received_size': [1080, 2400],
