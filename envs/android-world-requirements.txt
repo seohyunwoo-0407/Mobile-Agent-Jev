@@ -1,0 +1,23 @@
+# Eval env (AndroidWorld + orchestrator): Python 3.11.
+# First install AndroidWorld's own requirements from the pinned upstream clone:
+#   pip install -r upstream/MobileAgent/Mobile-Agent-v3.5/android_world_v3.5/requirements.txt
+# Versions below are the ones used on the original server (2026-12).
+android-env==1.2.3
+absl-py==2.1.0
+dm-env==1.6
+grpcio==1.84.0
+protobuf==5.29.5
+numpy==1.26.3
+pandas==2.1.4
+pillow==12.3.0
+opencv-python==4.11.0.86
+openai==3.27.0
+requests==2.34.2
+jsonschema==4.17.3
+fuzzywuzzy==0.18.0
+immutabledict==2.0.0
+matplotlib==3.6.1
+portpicker==1.6.0
+pydub==0.25.1
+tenacity==9.2.1
+termcolor==3.3.0

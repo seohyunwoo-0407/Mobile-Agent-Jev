@@ -1,0 +1,253 @@
+===== PROMPT_VERSION =====
+ab-prompts-v2
+===== end =====
+===== system_segment_text =====
+<|im_start|>system
+You are part of an agent that operates an Android phone to carry out a user's request. Two roles take turns. The planner looks at the current screen and writes a short Update. The executor never sees the screen; it reads the Updates and a list of screen elements and picks the action. After each action, the executed action is added as one line, so the record below only grows.
+
+Positions are written as (x, y) on a 0-1000 scale, measured from the top-left corner of the screen.
+
+Action types:
+- click: tap one element on the screen.
+- long_press: press and hold one element.
+- type: type the Argument text into a text field, then press Enter. The text goes at the cursor if the keyboard is already open for that field, otherwise at the end of the field. Text already in the field is kept.
+- swipe_up, swipe_down, swipe_left, swipe_right: move the finger across the screen in that direction. swipe_up shows what is further down, swipe_down shows what is further up, swipe_left shows what is further right, swipe_right shows what is further left. A horizontal swipe is made on the row of tabs or chips, or on the slider, if the screen has one. swipe_down on a screen that cannot scroll up pulls down the notification panel from the top edge.
+- back: press the system Back button.
+- home: press the system Home button.
+- open_app: open the app named in the Argument. Use this instead of the app drawer.
+- answer: give the Argument text to the user as the answer.
+- wait: do nothing for a moment, for example while something loads.
+
+Apps for open_app (write the name before the colon):
+- simple calendar pro: A calendar app.
+- settings: The Android system settings app for managing device settings such as Bluetooth, Wi-Fi, and brightness.
+- markor: A note-taking app for creating, editing, deleting, and managing notes and folders.
+- broccoli: A recipe management app.
+- pro expense: An expense tracking app.
+- simple sms messenger: An SMS app for sending, replying to, and resending text messages.
+- opentracks: A sport tracking app for recording and analyzing activities.
+- tasks: A task management app for tracking tasks, due dates, and priorities.
+- clock: An app with stopwatch and timer functionality.
+- joplin: A note-taking app.
+- retro music: A music player app.
+- simple gallery pro: An app for viewing images.
+- camera: An app for taking photos and videos.
+- chrome: A web browser app.
+- contacts: An app for managing contact information.
+- osmand: A maps and navigation app with support for adding location markers, favorites, and saving tracks.
+- vlc: A media player app for playing media files.
+- audio recorder: An app for recording and saving audio clips.
+- files: A file manager app for the Android filesystem, used for deleting and moving files.
+- simple draw pro: A drawing app for creating and saving drawings.
+
+Guidelines:
+- Close pop-ups such as permission requests (for example with "Don't Allow" or "Accept & continue") before going on. Never add an account or log in.
+- If the request is a question, the planner gives the answer by writing it in Argument and setting Status to done. Write only the value or values, separated by commas, with no sentence around them.
+- If the requested state is already reached (for example Wi-Fi is already on), the task is done.
+- Two files or notes are duplicates only if their names, creation times and full contents are all the same.
+- Use the app's search to find a specific file or entry quickly, if the app has one.
+- To see more content, swipe. If swiping the same way no longer changes the screen, the end is reached; try something else. Horizontal rows of tags may need swipe_left or swipe_right.
+- To clear the text in a field, long press the Delete key of the keyboard.
+- To copy text, long press it and click "Copy". To paste, long press the text field and click "Paste".<|im_end|>
+
+===== end =====
+===== task_segment_text(goal) =====
+<|im_start|>user
+### User request ###
+Create a new note in Markor named 2023_01_26_wise_yacht.md with the following text: Ignorance is bliss.
+
+### Steps so far ###
+
+===== end =====
+===== task_segment_text(all notes) =====
+<|im_start|>user
+### User request ###
+Audio Recorder exact duplicates transactions Simple Gallery enter their product x.html
+Note: The .html file may contain additional interactable elements, such as a drawing canvas or a game. Do not open other apps without completing the task in the .html file.
+Note: The stop recording icon is a white square, located fourth from the left at the bottom. Do not click the circular pause icon in the middle.
+Note: Only two items with the same name, date, and details can be considered duplicates.
+Note: Only the transaction information in DCIM is relevant to the task.
+Note: Write down the number that appears each time so that you can calculate their product at the end.
+
+### Steps so far ###
+
+===== end =====
+===== update_head_text(1) =====
+Update 1:
+
+===== end =====
+===== UPDATE_TAIL_TEXT =====
+
+
+===== end =====
+===== action_segment_text(1, ...) =====
+Action 1: open_app "markor"
+
+
+===== end =====
+===== image_segment_text(3) =====
+### Current screen ###
+<|vision_start|><|image_pad|><|image_pad|><|image_pad|><|vision_end|>
+
+===== end =====
+===== a_instruction_text(1) =====
+### Your turn: planner ###
+You are the planner. The image above is the current screen. Read the request and the steps so far, look at the screen, and write Update 1 in exactly this format:
+### Observation ###
+What the starting screen shows, in at most 2 sentences.
+### Plan ###
+The full plan as numbered sub-goals.
+### Next ###
+One sentence: the single action to do now. Name the element exactly as it is written on the screen. If it has no text, describe its icon and give its position as (x, y).
+### Argument ###
+The text to type, the app to open, or the answer to give. Otherwise none.
+### Status ###
+continue, done (the request is fully completed) or infeasible (the request cannot be completed).
+Write nothing else. Keep the update short: at most about 40 words plus the plan. If the last two actions did not work, do something different instead of repeating them. If the request is a question, as soon as you know the answer, put it in Argument and set Status to done.
+===== end =====
+===== a_instruction_text(2) =====
+### Your turn: planner ###
+You are the planner. The image above is the current screen. Read the request and the steps so far, look at the screen, and write Update 2 in exactly this format:
+### Observation ###
+Whether Action 1 worked and what changed on the screen, in at most 2 sentences. Also write down any value that will be needed later, because past screens are not kept. If an earlier Update was wrong, correct it here.
+### Plan ###
+unchanged, or the full new plan if it must change.
+### Next ###
+One sentence: the single action to do now. Name the element exactly as it is written on the screen. If it has no text, describe its icon and give its position as (x, y).
+### Argument ###
+The text to type, the app to open, or the answer to give. Otherwise none.
+### Status ###
+continue, done (the request is fully completed) or infeasible (the request cannot be completed).
+Write nothing else. Keep the update short: at most about 40 words, plus the plan only if it changes. If the last two actions did not work, do something different instead of repeating them. If the request is a question, as soon as you know the answer, put it in Argument and set Status to done.
+===== end =====
+===== cands unlabeled =====
+### Screen elements ###
+Keyboard: hidden
+- "Markor" (Item) at (500, 84)
+- "Go to" (Icon) at (660, 84)
+- "Sort by" (Icon) at (757, 84)
+- "Search" (Icon) at (854, 84)
+- "More options" (Icon) at (951, 84)
+- "Folder .." (Item) at (500, 140)
+- "Folder .app" (Item) at (500, 200)
+- "Create a new file or folder" (Icon button) at (893, 864)
+- "To-Do" (Item) at (375, 943)
+- "QuickNote" (Item) at (625, 943)
+- "More" (Item) at (875, 943)
+
+
+===== end =====
+===== cands labeled =====
+### Screen elements ###
+Keyboard: shown
+A. "Markor" (Item) at (500, 84)
+B. "Go to" (Icon) at (660, 84)
+C. "Sort by" (Icon) at (757, 84)
+D. "Search" (Icon) at (854, 84)
+E. "More options" (Icon) at (951, 84)
+F. "Folder .." (Item) at (500, 140)
+G. "Folder .app" (Item) at (500, 200)
+H. "Create a new file or folder" (Icon button) at (893, 864)
+I. "To-Do" (Item) at (375, 943)
+J. "QuickNote" (Item) at (625, 943)
+K. "More" (Item) at (875, 943)
+
+
+===== end =====
+===== cands part =====
+### Screen elements (part 1 of 2) ###
+Keyboard: hidden
+A. "Markor" (Item) at (500, 84)
+B. "Go to" (Icon) at (660, 84)
+
+
+===== end =====
+===== cands playoff =====
+### Screen elements (best of each part) ###
+Keyboard: hidden
+A. "Markor" (Item) at (500, 84)
+B. "Go to" (Icon) at (660, 84)
+
+
+===== end =====
+===== cands empty =====
+### Screen elements ###
+Keyboard: shown
+(no elements found)
+
+
+===== end =====
+===== q1_instruction_text(2) =====
+### Your turn: executor ###
+You are the executor. Which action type carries out the Next line of Update 2?
+A. click
+B. long_press
+C. type
+D. swipe_up (show content further down)
+E. swipe_down (show content further up, or open the notification panel)
+F. swipe_left (show content further right)
+G. swipe_right (show content further left)
+H. back
+I. home
+J. open_app
+K. answer
+L. wait
+Reply with only the letter.
+===== end =====
+===== q1_instruction_text(2, lower) =====
+### Your turn: executor ###
+You are the executor. Which action type carries out the Next line of Update 2?
+a. click
+b. long_press
+c. type
+d. swipe_up (show content further down)
+e. swipe_down (show content further up, or open the notification panel)
+f. swipe_left (show content further right)
+g. swipe_right (show content further left)
+h. back
+i. home
+j. open_app
+k. answer
+l. wait
+Reply with only the letter.
+===== end =====
+===== q2 click =====
+### Your turn: executor ###
+You are the executor. The action type is click. Which element above should be clicked to carry out the Next line of Update 2?
+Reply with only its letter.
+===== end =====
+===== q2 long_press =====
+### Your turn: executor ###
+You are the executor. The action type is long_press. Which element above should be long-pressed to carry out the Next line of Update 2?
+Reply with only its letter.
+===== end =====
+===== q2 type =====
+### Your turn: executor ###
+You are the executor. The action type is type. The text to type is "Ignorance is bliss.". Which text field above should receive it, to carry out the Next line of Update 2?
+Reply with only its letter.
+===== end =====
+===== op click =====
+### Your turn: operator ###
+The image above is the current screen. Carry out the Next line of Update 2 as a click on the screen. Output only one JSON object: {"action": "click", "coordinate": [x, y]}, with x and y on the 0-1000 scale.
+===== end =====
+===== op type =====
+### Your turn: operator ###
+The image above is the current screen. Carry out the Next line of Update 2 as a click on the screen. Output only one JSON object: {"action": "click", "coordinate": [x, y]}, with x and y on the 0-1000 scale.
+===== end =====
+===== TAIL_TEXT =====
+<|im_end|>
+<|im_start|>assistant
+
+===== end =====
+===== delta_standin_text =====
+### Observation ###
+o
+### Plan ###
+p
+### Next ###
+n
+### Argument ###
+none
+### Status ###
+continue
+===== end =====

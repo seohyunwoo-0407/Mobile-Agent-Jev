@@ -1,0 +1,29 @@
+# Run outputs (GBs) and external clones (fetched by scripts/setup_external.sh)
+/results/
+/upstream/
+/third_party/
+
+# Python / editor
+__pycache__/
+*.pyc
+*.pkl
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.env
+
+# checks/: keep only code, docs, and the fixtures the offline tests read.
+# Everything else there (logs, run outputs, images, json reports) stays local.
+/checks/**
+!/checks/**/
+!/checks/**/*.py
+!/checks/**/*.sh
+!/checks/**/*.md
+!/checks/a11y_probe/forests.jsonl
+!/checks/a11y_probe/states.jsonl
+!/checks/a11y_probe/tasks.jsonl
+!/checks/a11y_probe/screens/*.png
+!/checks/ab/integration/fixtures/*
+!/checks/ab/core/fixtures/*
+!/checks/a11y_probe/stats_full.json
+/checks/**/__pycache__/
