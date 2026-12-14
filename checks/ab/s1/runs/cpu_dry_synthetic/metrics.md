@@ -1,6 +1,6 @@
 # S1 B evaluation: cpu_dry_synthetic
 
-Config: s0_run=[], synthetic=True, alphabet=AZ26, q1_candidates=unlabeled, history=full, delta_mode=full, next_coord=False, argument_mode=gt, q2_none=True, reverse_check=True, limit=None, dry_run=True; prompt ab-prompts-v8, extractor r4f-v2.
+Config: s0_run=[], synthetic=True, alphabet=AZ26, q1_candidates=unlabeled, history=full, delta_mode=full, next_coord=False, argument_mode=gt, q2_none=True, reverse_check=True, limit=None, dry_run=True; prompt ab-prompts-v9, extractor r4f-v2.
 
 Caveat: the stand-in Next line is the S0 Operator Description, which the Operator wrote AFTER choosing its coordinate (post hoc, often naming the target exactly). S1 accuracy is therefore closer to an upper bound than to live accuracy with A's Next. Q2 is teacher-forced with the ground-truth action type. Q2 strict / lenient accuracy counts only model-decided items (>= 2 options); single-option skips are listed apart. v4: Q2 also offers "none of the elements above matches" (as the live loop); the ground truth is never none, so a none choice counts as a Q2 error; its rate and the accuracy of the best candidate ignoring none are reported.
 

@@ -32,6 +32,9 @@ class Session:
     pending: list[Segment] | None = None   # [update_head k, delta k, update_tail]
     pending_image: object | None = None    # v8: A's ImageInputs of the pending step (b_context 'after_a');
                                            # None if the pending delta was staged as text
+    pending_a_cands: str | None = None     # v8 a_cands: the screen-element text A saw at the pending step
+    pending_a_note: str | None = None      # v9: the note segment text A saw at the pending step
+    pending_a_goals: str | None = None     # v4: the sub-goal status block A saw at the pending step
     n_calls: int = 0
     kv: object | None = None           # S3 slot (trunk DynamicCache + cache_len); always None in S2
     label_ids: list[int] = field(default_factory=list)   # validated ids of config.alphabet

@@ -35,7 +35,14 @@ INVALID_REASON_TEXT = {
     "fallback_unparseable": "no position found",
     "invalid_output": "invalid output",
     "q2_none": "no listed element matches",
+    # v9 swipe rule
+    "no_scroll_region": "this screen has no scrollable area",
+    "cannot_scroll": "the screen cannot scroll further that way",
 }
+# v9: suffixes for how the action came about / what the harness did after it
+VIA_SUFFIX = {"fallback_operator": " [fallback]", "answer_on_done": " [done with answer]",
+              "scroll_for_target": " [the target of the Next line is not on the screen]"}
+POST_ACTION_TEXT = {"shade_closed": " [this opened the notification panel; it was closed with Back]"}
 
 H_REGION_WORD = {"slider": "the slider", "scroller": "the scrolling row"}
 
@@ -170,12 +177,14 @@ def clean_argument(arg: Optional[str]) -> str:
   return s[:ARG_MAX_CHARS]
 
 
-def describe_action(rec: ActionRecord, h_region_kind: Optional[str] = None) -> str:
+def describe_action(rec: ActionRecord, h_region_kind: Optional[str] = None, swipe_names: str = "finger") -> str:
   """Text after "Action k: " (no trailing newline).
 
   ``h_region_kind`` ('slider' | 'scroller') names the region of an ``h_region`` swipe; ActionRecord
   has no field for it (deviation: optional keyword, default 'scroller' wording).
+  v9: ``swipe_names`` 'content' writes swipe_up / swipe_down as show_below / show_above.
   """
+  from jev.ab.core.actions import swipe_display_name  # pylint: disable=import-outside-toplevel
   if rec.invalid_reason == "q2_none":
     # v4: B's Q2 chose "none of the elements above matches"; nothing was executed. The line quotes
     # A's Next so that A sees which planned action had no target and re-plans next step.
@@ -190,12 +199,15 @@ def describe_action(rec: ActionRecord, h_region_kind: Optional[str] = None) -> s
     if ref:
       text += f" into {ref}"
   elif q1 in ("swipe_up", "swipe_down", "swipe_left", "swipe_right"):
+    name = swipe_display_name(q1, swipe_names)
     if rec.swipe_rule == "top_edge":
-      text = f"{q1} from the top edge"
+      text = f"{name} from the top edge"
     elif rec.swipe_rule == "h_region":
-      text = f"{q1} on {H_REGION_WORD.get(h_region_kind or 'scroller', 'the scrolling row')}"
+      text = f"{name} on {H_REGION_WORD.get(h_region_kind or 'scroller', 'the scrolling row')}"
+    elif rec.swipe_rule == "h_scroll":
+      text = f"{name} on the scrolling row"
     else:
-      text = q1
+      text = name
   elif q1 == "open_app":
     name = rec.app_name if rec.app_name else clean_argument(rec.argument)
     text = f'open_app "{name}"'
@@ -205,10 +217,9 @@ def describe_action(rec: ActionRecord, h_region_kind: Optional[str] = None) -> s
     text = q1
   else:
     text = str(q1)
-  if rec.via == "fallback_operator":
-    text += " [fallback]"
-  if rec.via == "answer_on_done":
-    text += " [done with answer]"
+  text += VIA_SUFFIX.get(rec.via, "")
+  if getattr(rec, "post_action", None):
+    text += POST_ACTION_TEXT.get(rec.post_action, f" [{rec.post_action}]")
   if rec.invalid_reason:
     text += f" [not executed: {INVALID_REASON_TEXT.get(rec.invalid_reason, rec.invalid_reason)}]"
   if rec.error:

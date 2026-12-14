@@ -61,10 +61,11 @@ STEP_KEYS = {'format', 'run', 'task', 'instance', 'attempt', 'episode_dir', 'ste
              'duration_s', 'timing', 'states', 'screen_used', 'screen', 'candidates', 'call_ids',
              'a', 'termination', 'q1', 'q2', 'argument_check', 'action', 'action_line',
              'argument_non_ascii', 'answers_so_far', 'commit', 'result', 'q2_none', 'outcome',
-             'policy', 'app_question'}
+             'policy', 'app_question', 'progress', 'v4'}
 TIMING_KEYS = {'gap_s', 'extra_settle_s', 'state_before_s', 'reread_s', 'extract_s', 'stage_s',
                'plan_q1_s', 'plan_q2_s', 'a_s', 'q1_s', 'q2_s', 'app_s', 'op_s', 'execute_s', 'wait_s',
-               'state_after_s', 'commit_s', 'record_s'}
+               'state_after_s', 'commit_s', 'record_s', 'a_retry_s', 'arg_s', 'scroll_s', 'shade_back_s',
+               'verify_s', 'repair_s', 'subgoal_s'}
 TREE_KEYS = {'format', 'run', 'task', 'instance', 'attempt', 'step', 'kind', 't_request',
              't_return', 'wait_to_stabilize', 'screenshot', 'pixels_shape', 'pixels_sha256',
              'n_windows', 'n_forest_nodes', 'forest', 'forest_pb_b64', 'ui_elements'}
@@ -435,11 +436,11 @@ def main():
         f'open {list(fake.sessions)} closed {len(fake.closed)}')
 
   # --- generic record checks (schemas, joins, files, commits)
-  def generic(run_label, runner, steps, calls, fake):
+  def generic(run_label, runner, steps, calls, fake, swipe_names='finger'):
     eng = read_jsonl(os.path.join(os.path.dirname(runner), 'engine', 'engine_calls.jsonl'))
     check(f'{run_label}: steps.jsonl keys (jev.ab.step.v1)',
           all(set(s) == STEP_KEYS and set(s['timing']) == TIMING_KEYS
-              and s['format'] == 'jev.ab.step.v1' and s['prompt_version'] == 'ab-prompts-v8'
+              and s['format'] == 'jev.ab.step.v1' and s['prompt_version'] == 'ab-prompts-v9'
               and s['extractor_version'] == 'r4f-v2' for s in steps),
           str([sorted(set(s) ^ STEP_KEYS) for s in steps][:2]))
     eng_ids = [r['call_id'] for r in eng]
@@ -456,7 +457,11 @@ def main():
       s = key.get((c['episode_dir'], c['step']))
       ids = [] if s is None else ([s['call_ids']['a'], s['call_ids']['op']] + s['call_ids']['q1']
                                   + s['call_ids']['q2'] + s['call_ids'].get('plan_q1', [])
-                                  + s['call_ids'].get('plan_q2', []) + s['call_ids'].get('app', []))
+                                  + s['call_ids'].get('plan_q2', []) + s['call_ids'].get('app', [])
+                                  + [s['call_ids'].get('a_retry'), s['call_ids'].get('arg')]   # v9
+                                  + s['call_ids'].get('scroll', [])
+                                  + s['call_ids'].get('v', []) + s['call_ids'].get('repair', [])   # v4 features
+                                  + s['call_ids'].get('subgoal', []) + s['call_ids'].get('held_b', []))
       if s is None or c['call_id'] not in ids or c['executed_action'] != s['action'] \
           or c['action_line'] != s['action_line'] or c['termination'] != s['termination']:
         ok_join = False
@@ -498,7 +503,7 @@ def main():
               candidates=[], screen_wh=(1080, 2400), keyboard_visible=False, popup_active=False,
               popup_modal=None, popup_area_frac=None, app_content=True, top_package='',
               scroll=s['screen']['scroll'], n_raw=0, dropped={}, windows=[],
-              extractor_version='r4f-v2')):
+              extractor_version='r4f-v2'), swipe_names):
         ok_commit = False
     check(f'{run_label}: commits = action lines of executed steps, in order, rebuilt from the record',
           ok_commit)
@@ -773,6 +778,275 @@ def main():
         and steps7[1]['outcome'] == 'terminated',
         str((steps7[0]['app_question'], steps7[0]['action'], env.actions)))
   generic('run7', paths7['runner'], steps7, calls7, fake7)
+
+  # ======================================================================= RUN 8 (v8, infeasible guard)
+  G_GUARD = 'Open the contacts app and stop.'
+  scripts8 = {G_GUARD: {'a': {0: T(status='infeasible', next_='open_app "contacts"', argument='contacts'),
+                              1: T(status='infeasible', next_='Click the "Save" button.'),
+                              2: T(status='infeasible', next_='none')},
+                        'q1': {0: 'open_app', 1: 'click'}, 'q2': {1: {'index': 0}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_GUARD, 1.0, ['HOME'] * 4,
+                                          success=lambda e: True)
+  env.actions.clear()
+  _, paths8, fake8, _ = run('run8', ['TasksDueNextWeek'], ('--infeasible-guard', 'true'), scripts8)
+  steps8 = read_jsonl(os.path.join(paths8['runner'], 'steps.jsonl'))
+  calls8 = read_jsonl(os.path.join(paths8['runner'], 'calls.jsonl'))
+  open8 = [r for r in fake8.requests if r['kind'] == 'open_session']
+  check('infeasible guard: step 0 infeasible and an infeasible with an action in Next are carried out by B; '
+        'infeasible with Next none ends the episode; the session override is sent',
+        len(steps8) == 3 and steps8[0]['a']['infeasible_overridden'] is True
+        and steps8[0]['action']['app_name'] == 'contacts' and steps8[0]['action']['executed'] is True
+        and steps8[1]['a']['infeasible_overridden'] is True and steps8[1]['q1']['choice'] == 'click'
+        and steps8[2]['termination']['terminated_by'] == 'A_infeasible'
+        and 'infeasible_overridden' not in steps8[2]['a']
+        and open8 and (open8[0].get('overrides') or {}).get('infeasible_guard') is True,
+        str([(s['step'], s.get('outcome'), (s.get('a') or {}).get('infeasible_overridden')) for s in steps8]))
+  generic('run8', paths8['runner'], steps8, calls8, fake8)
+
+  # ======================================================================= RUN 9 (v8, cascade)
+  G_CAS = 'Tap things.'
+  scripts9 = {G_CAS: {'a': {0: T(next_='Click "A".'), 1: T(next_='Click the shutter.'), 2: T(next_='Click "B".'),
+                            3: T(status='done')},
+                      'q1': {0: 'click', 1: 'click', 2: 'click'},
+                      'q2': {0: {'none': True, 'conf': 0.7}, 1: {'none': True, 'conf': 0.95},
+                             2: {'index': 0, 'conf': 0.02}},
+                      'op': {1: {'x_1000': 500, 'y_1000': 900}, 2: {'x_1000': 100, 'y_1000': 100}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_CAS, 1.0, ['HOME'] * 5, success=lambda e: True)
+  env.actions.clear()
+  _, paths9, fake9, _ = run('run9', ['TasksDueNextWeek'], ('--cascade', 'true', '--cascade-threshold', '0.05'),
+                              scripts9)
+  steps9 = read_jsonl(os.path.join(paths9['runner'], 'steps.jsonl'))
+  calls9 = read_jsonl(os.path.join(paths9['runner'], 'calls.jsonl'))
+  cas9 = [(s.get('q2') or {}).get('cascade') or {} for s in steps9[:3]]
+  ops9 = [r for r in fake9.requests if r['kind'] == 'operator']
+  check('cascade (threshold 0.05; the fake spreads the rest evenly over 12 elements): none 0.7 -> B\'s best '
+        'element executed (no operator); none 0.95 -> operator; element conf 0.02 -> operator; every step executed, none counted as q2_none',
+        len(steps9) == 4 and cas9[0].get('none_overruled') is True and cas9[0].get('reason') is None
+        and steps9[0]['action']['via'] == 'B' and steps9[0]['outcome'] == 'executed'
+        and cas9[1].get('reason') == 'none' and steps9[1]['action']['via'] == 'fallback_operator'
+        and steps9[1]['q2']['fallback']['reason'] == 'none' and steps9[1]['outcome'] == 'executed'
+        and cas9[2].get('reason') == 'low_conf' and cas9[2].get('element_conf') < 0.05
+        and steps9[2]['action']['via'] == 'fallback_operator' and len(ops9) == 2
+        and not any(s.get('q2_none') for s in steps9),
+        str([(c, s.get('outcome'), (s.get('action') or {}).get('via')) for c, s in zip(cas9, steps9)]))
+  generic('run9', paths9['runner'], steps9, calls9, fake9)
+
+  # ======================================================================= RUN 10 (v9 harness, 2026-12-14)
+  # A synthetic notification shade over MARKOR_EDIT (a TYPE_SYSTEM window of com.android.systemui on top).
+  from google.protobuf import json_format
+  from android_env.proto.a11y import android_accessibility_forest_pb2 as fpb
+  shade_d = json.loads(json.dumps(screens['MARKOR_EDIT']['forest_dict']))
+  shade_d['windows'].append({
+      'bounds_in_screen': {'right': 1080, 'bottom': 1400}, 'id': 901, 'layer': 999,
+      'window_type': 'TYPE_SYSTEM', 'tree': {'nodes': [{
+          'bounds_in_screen': {'right': 1080, 'bottom': 1400}, 'class_name': 'android.widget.FrameLayout',
+          'package_name': 'com.android.systemui', 'is_visible_to_user': True, 'text': 'Notifications'}]}})
+  shade_p = json_format.ParseDict(shade_d, fpb.AndroidAccessibilityForest())
+  screens['SHADE'] = {'state_id': 'synthetic_shade', 'pixels': screens['MARKOR_EDIT']['pixels'], 'forest': shade_p,
+                      'forest_dict': json_format.MessageToDict(shade_p, preserving_proto_field_name=True)}
+  check('synthetic shade screen: shade_open', C.scroll_regions(screens['SHADE']['forest_dict'],
+                                                               (1080, 2400))['shade_open'] is True)
+  V9 = ('--cascade', 'true', '--progress', 'true', '--stuck-limit', '3', '--q2-scroll', 'true',
+        '--arg-reask', 'true', '--no-infeasible-steps', '3', '--type-fix', 'true', '--swipe-rule', 'v9',
+        '--swipe-names', 'content')
+  G_V9 = 'Exercise the v9 harness.'
+  n_con = len(SC['CONTACTS'].candidates)
+  p10 = [0.5, 0.3] + [0.02] * (n_con - 2)
+  p10.append(round(1.0 - sum(p10), 6))
+  scripts10 = {G_V9: {
+      'a': {0: T(status='infeasible', next_='none'), 1: T(next_='Click "First".'), 2: T(next_='Type the amount.'),
+            3: T(next_='Click "Nowhere".'), 4: T(next_='show_below'), 5: T(next_='show_below'),
+            6: T(status='done')},
+      'a_retry': {0: T(next_='Click "First".')},
+      'q1': {0: 'click', 1: 'click', 2: 'type', 3: 'click', 4: 'swipe_up', 5: 'swipe_up'},
+      'q2': {0: {'index': 0}, 1: {'index': 0, 'probs': p10}, 2: {'index': 0}, 3: {'none': True, 'conf': 0.95}},
+      'arg': {2: '$12.50'},
+      'scroll': {3: {'index': 2}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_V9, 1.0,
+                                          ['CONTACTS', 'CONTACTS', 'KB', 'MARKOR_EDIT', 'SHADE', 'KB', 'KB', 'KB'],
+                                          success=lambda e: True)
+  env.actions.clear()
+  _, paths10, fake10, _ = run('run10', ['TasksDueNextWeek'], V9, scripts10)
+  steps10 = read_jsonl(os.path.join(paths10['runner'], 'steps.jsonl'))
+  calls10 = read_jsonl(os.path.join(paths10['runner'], 'calls.jsonl'))
+  s10 = {s['step']: s for s in steps10}
+  a_reqs = [r for r in fake10.requests if r['kind'] == 'a']
+  print('[info] run10', [(s['step'], s.get('outcome'), (s.get('action') or {}).get('q1'),
+                          (s.get('action') or {}).get('via'), (s.get('progress') or {}).get('note'))
+                         for s in steps10])
+  check('v9 early infeasible: step 0 infeasible with Next none -> A asked again with the note; the retry\'s click '
+        'is carried out',
+        s10[0]['a'].get('infeasible_retry') is True and s10[0]['call_ids'].get('a_retry')
+        and len([r for r in a_reqs if r['step'] == 0]) == 2
+        and any('not accepted' in x for x in ([r for r in a_reqs if r['step'] == 0][1].get('note') or []))
+        and s10[0]['action']['q1'] == 'click' and s10[0]['action']['executed'] is True,
+        str((s10[0].get('a', {}).get('infeasible_retry'), [r.get('note') for r in a_reqs if r['step'] == 0])))
+  pm1 = (s10[1].get('q2') or {}).get('progress_mask') or {}
+  check('v9 progress: the unchanged screen gives A a note; the element clicked without change is skipped -> '
+        'the next best element (no operator)',
+        s10[1]['progress']['prev']['unchanged'] is True and s10[1]['progress']['note']
+        and 'did not change the screen' in s10[1]['progress']['note'][0]
+        and [r for r in a_reqs if r['step'] == 1][0].get('note') == s10[1]['progress']['note']
+        and pm1.get('result') == 'alt' and pm1.get('blocked_indices') == [0]
+        and s10[1]['action']['target_uid'] == SC['CONTACTS'].candidates[1].uid
+        and s10[1]['action']['via'] == 'B',
+        str((s10[1].get('progress'), pm1, s10[1].get('action'))))
+  check('v9 arg re-ask: type read with Argument none -> A\'s turn writes "$12.50" -> typed as "12.50"',
+        s10[2]['q1']['arg_reask']['argument'] == '$12.50' and s10[2]['q1']['choice'] == 'type'
+        and s10[2]['action']['argument'] == '12.50'
+        and (s10[2]['action'].get('type_fix') or {}).get('original') == '$12.50'
+        and s10[2]['action']['json_action'].get('text') == '12.50' and s10[2]['call_ids'].get('arg'),
+        str((s10[2].get('q1', {}).get('arg_reask'), s10[2].get('action'))))
+  sq3 = (s10[3].get('q2') or {}).get('scroll') or {}
+  check('v9 q2_scroll: kept none -> B picks a scroll direction among those the screen can scroll '
+        '(show_below, show_above, swipe_left on the chip row); swipe_left made on the scrolling row; '
+        'the shade it opened is closed with Back',
+        sq3.get('options') == ['swipe_up', 'swipe_down', 'swipe_left'] and sq3.get('choice') == 'swipe_left'
+        and s10[3]['action']['q1'] == 'swipe_left' and s10[3]['action']['via'] == 'scroll_for_target'
+        and s10[3]['action'].get('swipe_rule') == 'h_scroll' and s10[3]['q2']['cascade']['reason'] is None
+        and s10[3]['action'].get('post_action') == 'shade_closed'
+        and 'notification panel' in s10[3]['action_line']
+        and [d.get('action_type') for _, d in env.actions][3:5] == ['swipe', 'navigate_back'],
+        str((sq3, s10[3].get('action'), s10[3].get('action_line'), env.actions[3:5])))
+  check('v9 swipe rule: show_below on a screen with no scrollable region is not made; A is told',
+        s10[4]['action']['executed'] is False and s10[4]['action']['invalid_reason'] == 'no_scroll_region'
+        and 'show_below' in s10[4]['action_line']
+        and 'no scrollable area' in ' '.join(s10[5]['progress']['note']),
+        str((s10[4].get('action'), s10[4].get('action_line'), s10[5].get('progress'))))
+  check('v9 progress: a refused swipe is masked in Q1 at the next step on the same screen',
+        s10[5]['q1']['allowed'].get('swipe_up') == 'no_progress' and s10[5]['q1']['choice'] != 'swipe_up'
+        and s10[6]['termination']['terminated_by'] == 'A_done',
+        str((s10[5].get('q1', {}).get('allowed'), s10[5].get('q1', {}).get('choice'))))
+  generic('run10', paths10['runner'], steps10, calls10, fake10, 'content')
+
+  # ======================================================================= RUN 11 (v9 stuck limit)
+  G_STUCK = 'Go nowhere.'
+  scripts11 = {G_STUCK: {'a': {i: T(next_='Wait.') for i in range(6)},
+                         'q1': {0: 'back', 1: 'wait', 2: 'home', 3: 'back', 4: 'wait'}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_STUCK, 1.0, ['WIFI'] * 8, success=lambda e: False)
+  env.actions.clear()
+  _, paths11, fake11, _ = run('run11', ['TasksDueNextWeek'], V9, scripts11)
+  steps11 = read_jsonl(os.path.join(paths11['runner'], 'steps.jsonl'))
+  calls11 = read_jsonl(os.path.join(paths11['runner'], 'calls.jsonl'))
+  check('v9 stuck: three actions in a row without any change end the episode at the next step, before A',
+        len(steps11) == 4 and steps11[3]['termination']['terminated_by'] == 'stuck'
+        and steps11[3]['progress']['stuck_run'] == 3 and steps11[3]['a'] is None
+        and len([r for r in fake11.requests if r['kind'] == 'a']) == 3,
+        str([(s['step'], s.get('outcome'), (s.get('progress') or {}).get('stuck_run')) for s in steps11]))
+  generic('run11', paths11['runner'], steps11, calls11, fake11, 'content')
+
+  # ======================================================================= RUN 12 (v4 features, 2026-12-14)
+  V4F = V9 + ('--verify-mode', 'enforce', '--verify-events', 'completion,infeasible,transition,pre_action',
+              '--verify-accept', '0.9', '--reasoning-policy', 'risk', '--max-replans-per-step', '1',
+              '--subgoal-tracking', 'true')
+  G_V4 = 'Clean up the note.'
+  PLAN = '1. Open the Markor app\n2. Delete the lines of the note'
+  scripts12 = {G_V4: {
+      'a': {0: T(next_='Open Contacts.', argument='Contacts', plan=PLAN),
+            1: T(status='done', next_='Finish.'),
+            2: T(next_='Click "Delete lines".'),
+            3: T(status='infeasible', next_='none')},
+      'a_repair': {1: T(next_='Click "SEARCH / REPLACE".'), 2: T(next_='Click "View mode".'), 3: T(status='done')},
+      'q1': {0: 'open_app', 1: 'click', 2: ['click', 'click']},
+      'q2': {1: {'match': 'SEARCH / REPLACE'}, 2: [{'match': 'Delete lines'}, {'match': 'View mode'}]},
+      'subgoal': {0: {'index': 0}, 1: {'index': 1}, 2: {'index': 1}},
+      'v': {1: {'subgoal': 'A', 'completion': {'probs': [0.3, 0.6, 0.1]}, 'pre_action': 'A'},
+            2: {'subgoal': 'B', 'pre_action': 'B'},
+            3: {'subgoal': 'C', 'infeasible': 'B'}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_V4, 1.0,
+                                          ['HOME', 'KB', 'MARKOR_EDIT', 'MARKOR_EDIT', 'MARKOR_EDIT'],
+                                          success=lambda e: True)
+  env.actions.clear()
+  _, paths12, fake12, _ = run('run12', ['TasksDueNextWeek'], V4F, scripts12)
+  steps12 = read_jsonl(os.path.join(paths12['runner'], 'steps.jsonl'))
+  calls12 = read_jsonl(os.path.join(paths12['runner'], 'calls.jsonl'))
+  s12 = {s['step']: s for s in steps12}
+  a12 = [r for r in fake12.requests if r['kind'] == 'a']
+  v12 = [r for r in fake12.requests if r['kind'] == 'verify']
+  print('[info] run12', [(s['step'], s.get('outcome'), (s.get('action') or {}).get('q1'),
+                          [(x['event'], x['choice']) for x in (s.get('v4') or {}).get('verify', [])],
+                          [x['reason'] for x in (s.get('v4') or {}).get('repair', [])]) for s in steps12])
+  sg0 = (s12[0].get('v4') or {}).get('subgoals') or {}
+  check('v4 F3: step 0 Plan -> two pending sub-goals; B\'s sub-goal question picks item 1; executed -> attempted',
+        [x['status'] for x in sg0.get('items', [])] == ['attempted', 'pending'] and sg0.get('current') == 0
+        and s12[0]['v4']['subgoal_q']['index'] == 0 and s12[0]['call_ids'].get('subgoal')
+        and not [r for r in v12 if r['step'] == 0],
+        str((sg0, s12[0].get('v4'))))
+  check('v4 F1 transition: open_app Contacts but Markor in front -> a fact in A\'s note at step 1 (and V\'s facts)',
+        any('not the app contacts' in x.lower() for x in s12[1]['v4']['facts'])
+        and any('not the app contacts' in x.lower() for x in ([r for r in a12 if r['step'] == 1][0].get('note') or []))
+        and any('not the app contacts' in x.lower() for x in [r for r in v12 if r['step'] == 1 and
+                                                              r['question'] == 'completion'][0]['facts']),
+        str((s12[1].get('v4', {}).get('facts'), [r.get('note') for r in a12 if r['step'] == 1])))
+  sg1 = s12[1]['v4']['subgoals']
+  check('v4 F3: V\'s sub-goal check (before A) verifies item 1; A sees the status block',
+        s12[1]['v4']['subgoal_check'] == {'index': 0, 'goal_id': 1, 'choice': 'A', 'status': 'verified'}
+        and [r for r in fake12.requests if r['kind'] in ('a', 'verify') and r['step'] == 1][0]['kind'] == 'verify'
+        and any('done (confirmed on the screen at step 2)' in x
+                for x in ([r for r in a12 if r['step'] == 1][0].get('goals') or []))
+        and [x['status'] for x in sg1['items']] == ['verified', 'attempted'],
+        str((s12[1]['v4'].get('subgoal_check'), [r.get('goals') for r in a12 if r['step'] == 1], sg1)))
+  rp1 = s12[1]['v4']['repair']
+  check('v4 F1+F2: A\'s done with V P(A)=0.3 < 0.9 -> rejected; one re-planning A call (purpose repair:completion, '
+        'the repair note) -> its Next is carried out; the rejected done is never committed',
+        s12[1]['termination'] is None and len(rp1) == 1 and rp1[0]['reason'] == 'completion'
+        and rp1[0]['rejected']['status'] == 'done' and s12[1]['a']['fields']['status'] == 'continue'
+        and s12[1]['a']['repaired'] == 'completion'
+        and [r.get('purpose') for r in a12 if r['step'] == 1] == [None, 'repair:completion']
+        and 'not met' in ' '.join([r for r in a12 if r['step'] == 1][1].get('note') or []).lower()
+        and s12[1]['action']['executed'] is True and s12[1]['call_ids'].get('repair'),
+        str((rp1, s12[1].get('a'), [(r.get('purpose'), r.get('note')) for r in a12 if r['step'] == 1])))
+  check('v4 F1 pre_action: a tap on "SEARCH / REPLACE" is checked first; V A -> carried out',
+        s12[1]['v4']['held'] == {'action': s12[1]['v4']['held']['action'], 'choice': 'A', 'hold': False,
+                                 'repaired': False}
+        and 'SEARCH / REPLACE' in s12[1]['v4']['held']['action'] and s12[1]['action']['q1'] == 'click',
+        str(s12[1]['v4'].get('held')))
+  h2 = s12[2]['v4']['held'] or {}
+  check('v4 F1+F2 pre_action: V B on "Delete lines" -> held; re-planning A call -> B asked again -> the new target',
+        h2.get('hold') is True and h2.get('repaired') is True and [x['reason'] for x in s12[2]['v4']['repair']] ==
+        ['pre_action'] and [r.get('purpose') for r in a12 if r['step'] == 2] == [None, 'repair:pre_action']
+        and 'View mode' in s12[2]['action_line'] and s12[2]['action']['executed'] is True
+        and len([r for r in fake12.requests if r['kind'] == 'b' and r['step'] == 2 and r['question'] == 'Q1']) == 2,
+        str((h2, s12[2].get('action_line'))))
+  check('v4 F3: V B on an attempted item keeps it attempted; the item worked on is the current one',
+        s12[2]['v4']['subgoal_check']['status'] == 'attempted' and s12[2]['v4']['subgoal_check']['index'] == 1,
+        str(s12[2]['v4'].get('subgoal_check')))
+  t3 = s12[3]['termination'] or {}
+  check('v4 F1+F2 infeasible: V B (no real obstacle) -> re-planning A call; its done ends the episode as unresolved',
+        [x['event'] for x in s12[3]['v4']['verify']] == ['subgoal', 'infeasible']
+        and [x['reason'] for x in s12[3]['v4']['repair']] == ['infeasible']
+        and t3.get('terminated_by') == 'A_done' and t3.get('unresolved') is True and t3.get('after_repair') is True
+        and len(steps12) == 4,
+        str((t3, s12[3]['v4'].get('repair'))))
+  check('v4: every V call reads the step prefix (same step, before commit) and is recorded with agent V',
+        all(c['agent'] == 'V' and c['slot'] == 'v' for c in calls12 if c['call_id'] in
+            [x for s in steps12 for x in s['call_ids'].get('v', [])])
+        and len([c for c in calls12 if c['agent'] == 'V']) == len(v12) == 7
+        and all(s['timing']['verify_s'] is not None for s in steps12 if s['call_ids'].get('v')),
+        str([(c['step'], c['agent'], c['slot']) for c in calls12 if c['agent'] == 'V']))
+  generic('run12', paths12['runner'], steps12, calls12, fake12, 'content')
+
+  # ======================================================================= RUN 13 (v4 stuck: re-plan, then goal met)
+  G_STUCK4 = 'Turn off the setting.'
+  scripts13 = {G_STUCK4: {'a': {i: T(next_='Wait.') for i in range(8)},
+                          'q1': {0: 'back', 1: 'wait', 2: 'home', 3: 'wait', 4: 'wait'},
+                          'v': {3: {'completion': 'B'}, 4: {'completion': 'A'}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_STUCK4, 1.0, ['WIFI'] * 8, success=lambda e: False)
+  env.actions.clear()
+  _, paths13, fake13, _ = run('run13', ['TasksDueNextWeek'], V4F, scripts13)
+  steps13 = read_jsonl(os.path.join(paths13['runner'], 'steps.jsonl'))
+  calls13 = read_jsonl(os.path.join(paths13['runner'], 'calls.jsonl'))
+  a13 = [r for r in fake13.requests if r['kind'] == 'a']
+  check('v4 stuck: at the stuck limit V first checks the request (B: not complete) -> one re-planning note in this '
+        'step\'s A call; next step still stuck -> V A -> ends as stuck_goal_met',
+        len(steps13) == 5 and steps13[3]['v4']['stuck']['met'] is False
+        and steps13[3]['v4']['repair'][0]['reason'] == 'stuck' and steps13[3]['a'] is not None
+        and any('made no progress' in x for x in ([r for r in a13 if r['step'] == 3][0].get('note') or []))
+        and steps13[4]['termination']['terminated_by'] == 'stuck_goal_met' and steps13[4]['a'] is None
+        and steps13[4]['v4']['stuck']['met'] is True,
+        str([(s['step'], (s.get('v4') or {}).get('stuck'), (s.get('termination') or {}).get('terminated_by'),
+              [r.get('note') for r in a13 if r['step'] == s['step']]) for s in steps13]))
+  generic('run13', paths13['runner'], steps13, calls13, fake13, 'content')
 
   # ==================================================================== adb guard
   check('no adb subprocess at all during the runs (fake adb log absent)',

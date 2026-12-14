@@ -19,6 +19,7 @@ IMAGE_PREPROC_MODES = ("ma3_client", "raw")
 # screen; in S3 the screen KV that A computed is reused, so only the cands + question are new.
 B_CONTEXTS = ("trunk", "after_a")
 A_FORMATS = ("short", "long")      # v8 (2026-12-10); same as prompts.A_FORMATS
+SWIPE_NAME_MODES = ("finger", "content")   # v9 (2026-12-14)
 
 
 @dataclass
@@ -78,6 +79,18 @@ class EngineConfig:
     # v8 (user, 2026-12-10): A's section text. 'short' = v8 (length limits, Status first); 'long' = no
     # length limits, Observation first (prompts.a_instruction_text_long). Session override 'a_format'.
     a_format: str = "short"
+    # v8 (user, 2026-12-10): A also sees the screen-element list (between the image and its instruction),
+    # so its Next can name a listed element; B's Q1 then does not repeat the list. Session override 'a_cands'.
+    a_cands: bool = False
+    # v8 (user, 2026-12-10): A's Status line says a missing app / element is no reason for infeasible (the
+    # orchestrator's infeasible guard is the code side). Session override 'infeasible_guard'.
+    infeasible_guard: bool = False
+    # v9 (user, 2026-12-14): 'content' = the vertical swipes are named show_below / show_above (what comes into view)
+    # in the system text, A's action words and B's Q1 options; 'finger' = v8 names. Session override 'swipe_names'.
+    swipe_names: str = "finger"
+    # v9 (user, 2026-12-14): A's instruction says how to read the code-written note about the previous action (sent
+    # with run_a; it stands after the instruction, so the trunk is unchanged). Session override 'a_note'.
+    a_note: bool = False
     # --- open sessions left behind by a killed client (review fix; matters for S3, where each open
     # session holds its trunk KV): on every open_session, sessions idle longer than
     # session_idle_ttl_s are closed, then the least recently used ones beyond max_sessions - 1.
@@ -101,6 +114,10 @@ class EngineConfig:
             raise ValueError(f"b_context must be one of {B_CONTEXTS}, got {self.b_context!r}")
         if self.a_format not in A_FORMATS:
             raise ValueError(f"a_format must be one of {A_FORMATS}, got {self.a_format!r}")
+        if self.swipe_names not in SWIPE_NAME_MODES:
+            raise ValueError(f"swipe_names must be one of {SWIPE_NAME_MODES}, got {self.swipe_names!r}")
+        if self.a_note and self.a_format != "long":
+            raise ValueError("a_note needs a_format 'long'")
         if int(self.max_sessions) < 1:
             raise ValueError("max_sessions must be >= 1")
         if float(self.session_idle_ttl_s) <= 0:
@@ -119,6 +136,10 @@ class SessionConfig:                     # per-session overrides of alphabet / q
     b_context: str = "trunk"             # v8
     q2_group_none: bool = False          # v8
     a_format: str = "short"              # v8 (2026-12-10)
+    a_cands: bool = False                # v8 (2026-12-10)
+    infeasible_guard: bool = False       # v8 (2026-12-10)
+    swipe_names: str = "finger"          # v9 (2026-12-14)
+    a_note: bool = False                 # v9 (2026-12-14)
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -129,10 +150,14 @@ class SessionConfig:                     # per-session overrides of alphabet / q
                              reverse_check=bool(d["reverse_check"]), q2_none=bool(d.get("q2_none", True)),
                              b_context=str(d.get("b_context", "trunk")),
                              q2_group_none=bool(d.get("q2_group_none", False)),
-                             a_format=str(d.get("a_format", "short")))
+                             a_format=str(d.get("a_format", "short")),
+                             a_cands=bool(d.get("a_cands", False)),
+                             infeasible_guard=bool(d.get("infeasible_guard", False)),
+                             swipe_names=str(d.get("swipe_names", "finger")), a_note=bool(d.get("a_note", False)))
 
 
-OVERRIDE_KEYS = ("alphabet", "q1_candidates", "reverse_check", "q2_none", "b_context", "q2_group_none", "a_format")
+OVERRIDE_KEYS = ("alphabet", "q1_candidates", "reverse_check", "q2_none", "b_context", "q2_group_none", "a_format", "a_cands", "infeasible_guard",
+                 "swipe_names", "a_note")
 
 
 def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
@@ -143,7 +168,9 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
         raise ValueError(f"unknown session override(s): {bad}; allowed: {list(OVERRIDE_KEYS)}")
     sc = SessionConfig(alphabet=cfg.alphabet, q1_candidates=cfg.q1_candidates, reverse_check=cfg.reverse_check,
                        q2_none=bool(cfg.q2_none), b_context=str(cfg.b_context),
-                       q2_group_none=bool(cfg.q2_group_none), a_format=str(cfg.a_format))
+                       q2_group_none=bool(cfg.q2_group_none), a_format=str(cfg.a_format), a_cands=bool(cfg.a_cands),
+                       infeasible_guard=bool(cfg.infeasible_guard), swipe_names=str(cfg.swipe_names),
+                       a_note=bool(cfg.a_note))
     if ov.get("alphabet") is not None:
         sc.alphabet = str(ov["alphabet"])
     if ov.get("q1_candidates") is not None:
@@ -170,8 +197,27 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
         if ov["a_format"] not in A_FORMATS:
             raise ValueError(f"a_format must be one of {A_FORMATS}")
         sc.a_format = str(ov["a_format"])
+    if ov.get("a_cands") is not None:
+        if not isinstance(ov["a_cands"], bool):
+            raise ValueError("a_cands must be a boolean")
+        sc.a_cands = ov["a_cands"]
+    if ov.get("infeasible_guard") is not None:
+        if not isinstance(ov["infeasible_guard"], bool):
+            raise ValueError("infeasible_guard must be a boolean")
+        sc.infeasible_guard = ov["infeasible_guard"]
+    if ov.get("swipe_names") is not None:
+        if ov["swipe_names"] not in SWIPE_NAME_MODES:
+            raise ValueError(f"swipe_names must be one of {SWIPE_NAME_MODES}")
+        sc.swipe_names = str(ov["swipe_names"])
+    if ov.get("a_note") is not None:
+        if not isinstance(ov["a_note"], bool):
+            raise ValueError("a_note must be a boolean")
+        sc.a_note = ov["a_note"]
+    if sc.a_note and sc.a_format != "long":
+        raise ValueError("a_note needs a_format 'long' (the note rule is a sentence of the long A text)")
     return sc
 
 
 __all__ = ["EngineConfig", "SessionConfig", "session_config", "J_ROOT", "BACKENDS",
-           "Q1_CANDIDATE_MODES", "IMAGE_PREPROC_MODES", "OVERRIDE_KEYS", "B_CONTEXTS", "A_FORMATS"]
+           "Q1_CANDIDATE_MODES", "IMAGE_PREPROC_MODES", "OVERRIDE_KEYS", "B_CONTEXTS", "A_FORMATS",
+           "SWIPE_NAME_MODES"]

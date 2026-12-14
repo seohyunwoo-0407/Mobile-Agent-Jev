@@ -180,6 +180,8 @@ class ActionRecord(_DictMixin):
   error: Optional[str]
   invalid_reason: Optional[str]
   next_text: Optional[str] = None     # v4: A's Next, kept only for invalid_reason 'q2_none' (action line)
+  post_action: Optional[str] = None   # v9: what the harness did after the action ('shade_closed')
+  type_fix: Optional[dict] = None     # v9: type text normalisation / field clearing (execute.build_action)
 
   @staticmethod
   def from_dict(d: dict) -> "ActionRecord":

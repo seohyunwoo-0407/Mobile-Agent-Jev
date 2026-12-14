@@ -124,11 +124,42 @@ def create_app(engine):
         step = r.get("step", int)
         image_path = r.get("image_path", str)
         ev = r.get("extractor_version", str, required=False)
+        cands = r.get("candidates", list, required=False)
+        kb = r.get("keyboard_visible", bool, required=False)
+        note = r.get("note", list, required=False)     # v9: code-written note lines after A's instruction
+        goals = r.get("goals", list, required=False)   # v4: sub-goal status lines after the note
+        purpose = r.get("purpose", str, required=False)
 
         def f():
-            out = engine.run_a(engine.get_session(sid), step, image_path, extractor_version=ev)
+            out = engine.run_a(engine.get_session(sid), step, image_path, extractor_version=ev,
+                               candidates=cands, keyboard_visible=bool(kb), note=note, goals=goals, purpose=purpose)
             return dict(out, fields=out["fields"].to_dict())
         return srv.call(f)
+
+    @app.post("/v1/ab/sessions/{sid}/verify")
+    def run_verify(sid: str, body: dict = Body(...)):
+        # v4: a V question (A/B/C) on the prefix P of the step (trunk, screen, screen elements)
+        r = _Req(body)
+        step = r.get("step", int)
+        image_path = r.get("image_path", str)
+        q = r.get("question", str)
+        cands = r.get("candidates", list, required=False)
+        kb = r.get("keyboard_visible", bool, required=False)
+        facts = r.get("facts", list, required=False)
+        params = r.get("params", dict, required=False)
+        ev = r.get("extractor_version", str, required=False)
+        event = r.get("event", str, required=False)
+        return srv.call(lambda: engine.run_verify(engine.get_session(sid), step, image_path, q, candidates=cands,
+                                                  keyboard_visible=bool(kb), facts=facts, params=params,
+                                                  extractor_version=ev, event=event))
+
+    @app.post("/v1/ab/sessions/{sid}/arg")
+    def run_arg(sid: str, body: dict = Body(...)):
+        # v9: A's Next is a type action without an Argument -> ask A's turn for only the text to type
+        r = _Req(body)
+        step = r.get("step", int)
+        ev = r.get("extractor_version", str, required=False)
+        return srv.call(lambda: engine.run_arg(engine.get_session(sid), step, extractor_version=ev))
 
     @app.post("/v1/ab/sessions/{sid}/b")
     def run_b(sid: str, body: dict = Body(...)):

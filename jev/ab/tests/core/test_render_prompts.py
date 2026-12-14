@@ -178,7 +178,7 @@ def render_all():
 
 
 def test_prompts(ck):
-  ck.check(jev.ab.PROMPT_VERSION == "ab-prompts-v8" and jev.ab.CONTRACT_VERSION == "ab-contract-v5", "versions")
+  ck.check(jev.ab.PROMPT_VERSION == "ab-prompts-v9" and jev.ab.CONTRACT_VERSION == "ab-contract-v5", "versions")
   ck.check(C.EXTRACTOR_VERSION == "r4f-v2", "extractor version")
   text, bodies = render_all()
   ref = json.load(open(REFERENCE, encoding="utf-8"))

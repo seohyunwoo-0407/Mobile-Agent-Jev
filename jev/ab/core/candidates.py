@@ -347,12 +347,23 @@ def _f2_strips(c: _Raw, same_window: list, screen_wh) -> list:
 
 
 def scroll_regions(forest: Optional[dict], screen_wh=SCREEN_WH_DEFAULT) -> dict:
-  """Scroll regions of the top app-like window (forest only)."""
-  out = {"h_region": None, "n_h_regions": 0, "v_can_scroll_up": False, "webview": False}
+  """Scroll regions of the top app-like window (forest only).
+
+  v9 (additive; the candidate list and EXTRACTOR_VERSION are unchanged): 'v_region' = the largest vertically
+  scrollable node {bbox, class, can_up, can_down} (can_up: it offers scroll backward / up, i.e. content above;
+  can_down: scroll forward / down), 'n_v_regions', 'h_scroll' = the largest sideways scroller {bbox, class,
+  can_left, can_right} (as h_region's scrollers, plus a wide short scrollable without left/right actions, e.g. a
+  RecyclerView row of chips; sliders excluded), 'top_window_package' and 'shade_open' (the top app-like window is a
+  full-size System UI window: the notification shade / quick settings). 'h_region' is unchanged."""
+  out = {"h_region": None, "n_h_regions": 0, "v_can_scroll_up": False, "webview": False,
+         "v_region": None, "n_v_regions": 0, "h_scroll": None, "top_window_package": "", "shade_open": False}
   top = fr.top_app_like_window(forest, screen_wh)
   if top is None:
     return out
+  out["top_window_package"] = fr.window_package(top)
+  out["shade_open"] = fr.window_kind(top, screen_wh) == "system_other" and out["top_window_package"] == fr.SYSUI_PKG
   hs, v_up, web = [], False, False
+  vs, hs9 = [], []
   for n in fr.window_nodes(top):
     if not n.get("is_visible_to_user"):
       continue
@@ -372,9 +383,27 @@ def scroll_regions(forest: Optional[dict], screen_wh=SCREEN_WH_DEFAULT) -> dict:
     elif scrollable and tail != "Spinner":
       if ids & {SCROLL_BACKWARD, SCROLL_UP}:
         v_up = True
+      w, h = r - l, b - t
+      if w >= 3 * h and h <= 0.2 * screen_wh[1]:
+        # v9: a wide, short scroller without left/right actions (e.g. a RecyclerView row of chips) scrolls sideways
+        hs9.append((w * h, t, "scroller", cls, [l, t, r, b], bool(ids & {SCROLL_BACKWARD}), bool(ids & {SCROLL_FORWARD})))
+      else:
+        vs.append((w * h, t, cls, [l, t, r, b], bool(ids & {SCROLL_BACKWARD, SCROLL_UP}),
+                   bool(ids & {SCROLL_FORWARD, SCROLL_DOWN})))
+    if scrollable and tail != "Spinner" and tail not in SLIDER_TAILS and (
+        tail == "HorizontalScrollView" or ids & {SCROLL_LEFT, SCROLL_RIGHT}):
+      hs9.append(((r - l) * (b - t), t, "scroller", cls, [l, t, r, b], bool(ids & {SCROLL_BACKWARD, SCROLL_LEFT}),
+                  bool(ids & {SCROLL_FORWARD, SCROLL_RIGHT})))
+  if hs9:
+    best = max(hs9, key=lambda x: (x[0], -x[1]))
+    out["h_scroll"] = {"class": best[3], "bbox": best[4], "can_left": best[5], "can_right": best[6]}
   if hs:
     best = max(hs, key=lambda x: (x[0], -x[1]))
     out["h_region"] = {"kind": best[2], "class": best[3], "bbox": best[4]}
+  if vs:
+    best = max(vs, key=lambda x: (x[0], -x[1]))
+    out["v_region"] = {"class": best[2], "bbox": best[3], "can_up": best[4], "can_down": best[5]}
+  out["n_v_regions"] = len(vs)
   out["n_h_regions"] = len(hs)
   out["v_can_scroll_up"] = v_up
   out["webview"] = web

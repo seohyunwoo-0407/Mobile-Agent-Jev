@@ -220,6 +220,75 @@ def swipe_path(name: str, sc: ScreenCandidates) -> tuple:
   return _scaled(_CENTRAL[name], wh), "central"
 
 
+# v9 (user, 2026-12-14, swipe rule): a swipe is made inside the scrollable region it is meant for and never from the
+# top edge; a vertical swipe on a screen whose region cannot scroll that way (or has no scrollable region) is not
+# made at all. Web pages and the launcher keep the v8 central swipe (no scroll actions in their a11y nodes).
+LAUNCHER_PACKAGES = ("com.google.android.apps.nexuslauncher", "com.android.launcher3")
+# v9 content names (session swipe_names 'content'): what the model reads and writes for the vertical swipes.
+SWIPE_CONTENT_NAMES = {"swipe_up": "show_below", "swipe_down": "show_above"}
+SWIPE_TOP_LIMIT_FRAC = 0.10      # never start a swipe in the top 10 % of the screen (status bar / shade)
+SWIPE_TRAVEL_FRAC = 0.45         # finger travel as a share of the region's height (width) from its centre
+SWIPE_KB_BOTTOM_FRAC = 0.55      # with the keyboard shown, only the part of the region above this line is used
+SWIPE_MIN_REGION_PX = 60
+
+
+def swipe_display_name(name: str, swipe_names: str = "finger") -> str:
+  """Name of a Q1 action type as the model reads it (v9: content names for the vertical swipes)."""
+  if swipe_names == "content":
+    return SWIPE_CONTENT_NAMES.get(name, name)
+  return name
+
+
+def swipe_path_v9(name: str, sc: ScreenCandidates) -> tuple:
+  """v9 swipe: (path, rule) or (None, invalid_reason) with invalid_reason 'no_scroll_region' | 'cannot_scroll'.
+
+  vertical    the largest vertical scroll region (sc.scroll['v_region']): start at its centre (below the top 10 %
+              of the screen, above the keyboard if shown) and move SWIPE_TRAVEL_FRAC of its height; refused if the
+              region does not offer a scroll that way (swipe_up = content further down needs can_down).
+              No region: web pages and the launcher keep the v8 central swipe; any other screen -> refused.
+  horizontal  the largest sideways scroller (sc.scroll['h_scroll'], also a wide row of chips) unless the v8 h_region
+              is a slider; refused if it cannot scroll that way. Otherwise the v8 path (slider / central).
+  """
+  if name not in SWIPE_NAMES:
+    raise ValueError(f"not a swipe: {name!r}")
+  wh = tuple(sc.screen_wh)
+  W, H = wh
+  scroll = sc.scroll or {}
+  if name in ("swipe_left", "swipe_right"):
+    reg = scroll.get("h_scroll")
+    old = scroll.get("h_region")
+    if reg and not (old and old.get("kind") == "slider"):
+      need = reg.get("can_right") if name == "swipe_left" else reg.get("can_left")
+      if not need:
+        return None, "cannot_scroll"
+      l, t, r, b = reg["bbox"]
+      cx, cy, w = (l + r) // 2, (t + b) // 2, r - l
+      d = SWIPE_TRAVEL_FRAC * w
+      path = [cx + d / 2, cy, cx - d / 2, cy] if name == "swipe_left" else [cx - d / 2, cy, cx + d / 2, cy]
+      return _clip_path(path, wh), "h_scroll"
+    return swipe_path(name, sc)
+  reg = scroll.get("v_region")
+  if scroll.get("webview") or sc.top_package in LAUNCHER_PACKAGES:
+    if sc.keyboard_visible:
+      return _scaled(_CENTRAL_KB[name], wh), "central_kb"
+    return _scaled(_CENTRAL[name], wh), "central"
+  if not reg:
+    return None, "no_scroll_region"
+  need = reg.get("can_down") if name == "swipe_up" else reg.get("can_up")
+  if not need:
+    return None, "cannot_scroll"
+  l, t, r, b = reg["bbox"]
+  t = max(t, int(SWIPE_TOP_LIMIT_FRAC * H) + 1)
+  if sc.keyboard_visible:
+    b = min(b, int(SWIPE_KB_BOTTOM_FRAC * H))
+  if b - t < SWIPE_MIN_REGION_PX:
+    return None, "no_scroll_region"
+  cx, cy, h = (l + r) // 2, (t + b) // 2, b - t
+  d = SWIPE_TRAVEL_FRAC * h
+  path = [cx, cy, cx, cy - d] if name == "swipe_up" else [cx, cy, cx, cy + d]
+  return _clip_path(path, wh), "v_region"
+
+
 def bbox_iou(a, b) -> float:
   if a is None or b is None:
     return 0.0

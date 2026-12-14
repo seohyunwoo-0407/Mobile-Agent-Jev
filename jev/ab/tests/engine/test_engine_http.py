@@ -60,7 +60,7 @@ def main():
         c = EngineClient(f"http://127.0.0.1:{port}", timeout=600)
         h = c.health()
         ck.ok("health", h["status"] == "ok" and h["server"] == "jev.ab.engine" and h["backend"] == args.backend
-              and h["prompt_version"] == "ab-prompts-v8" and h["extractor_version_expected"] == "r4f-v2", h)
+              and h["prompt_version"] == "ab-prompts-v9" and h["extractor_version_expected"] == "r4f-v2", h)
         out["health"] = h
         meta = {"run": "http_test", "task": "MarkorCreateNote", "instance": 0, "attempt": 0,
                 "episode_dir": "MarkorCreateNote_0", "goal": C.MARKOR_GOAL}

@@ -22,6 +22,9 @@ Upstream actuation semantics that matter here (UP android_world/env/actuation.py
 """
 from __future__ import annotations
 
+import re
+import time
+
 from jev.ab.core import actions as actions_lib
 from jev.ab.core import render as render_lib
 from jev.ab.core.types import ActionRecord
@@ -43,9 +46,21 @@ def h_region_kind(sc) -> str | None:
   return reg.get('kind') if reg else None
 
 
-def action_line(rec: ActionRecord, sc) -> str:
+def action_line(rec: ActionRecord, sc, swipe_names: str = 'finger') -> str:
   """Text after 'Action k: ' for an executed (or refused) action."""
-  return render_lib.describe_action(rec, h_region_kind=h_region_kind(sc))
+  return render_lib.describe_action(rec, h_region_kind=h_region_kind(sc), swipe_names=swipe_names)
+
+
+# v9 (user, 2026-12-14): S0 typed amounts without the currency sign ("307.01"); typed "$307.01" reaches a numeric field
+# as "4307.01" (the '$' key event without Shift). A type text that is only a currency amount loses its sign.
+_CURRENCY_RE = re.compile(r'^\s*[$\u20ac\u00a3\u00a5\u20a9]\s*(-?\d[\d,]*(?:\.\d+)?)\s*$')
+
+
+def normalize_type_text(text: str | None) -> str | None:
+  if text is None:
+    return None
+  m = _CURRENCY_RE.match(text)
+  return m.group(1) if m else text
 
 
 def json_action_dict(rec: ActionRecord) -> dict | None:
@@ -82,7 +97,7 @@ def json_action_dict(rec: ActionRecord) -> dict | None:
 def build_action(q1: str, *, sc, argument: str | None, target=None, via: str = 'B',
                  tap_override: tuple[int, int] | None = None, prev: dict | None = None,
                  type_mode: str = 'auto', invalid_reason: str | None = None,
-                 next_text: str | None = None) -> ActionRecord:
+                 next_text: str | None = None, swipe_rule: str = 'v8', type_fix: bool = False) -> ActionRecord:
   """The ActionRecord (not yet executed) for a decided action.
 
   q1            one of Q1_NAMES ('none' only with invalid_reason)
@@ -97,6 +112,10 @@ def build_action(q1: str, *, sc, argument: str | None, target=None, via: str = '
                 "none of the elements above matches"; nothing is executed); 'no_argument',
                 'no_candidates' and 'unknown_app' are detected here
   next_text     A's Next (kept in the record for 'q2_none'; it is quoted in the action line)
+  swipe_rule    'v8' (actions.swipe_path) | 'v9' (actions.swipe_path_v9: inside the scroll region; a swipe the
+                screen cannot make is refused with 'no_scroll_region' / 'cannot_scroll')
+  type_fix      v9: a type text that is only a currency amount loses its sign; typing again into the (non-empty)
+                field the previous step typed into (a correction) clears the field first
   """
   screen_wh = tuple(sc.screen_wh)
   rec = ActionRecord(q1=q1, via=via, target_uid=None, target_ref=None, tap=None,
@@ -136,8 +155,27 @@ def build_action(q1: str, *, sc, argument: str | None, target=None, via: str = '
     if target is not None:
       rec.target_uid = target.uid
       rec.target_ref = render_lib.candidate_ref(target, screen_wh)
+    if type_fix:
+      text = normalize_type_text(argument)
+      same_field = bool(prev and prev.get('executed') and prev.get('q1') == 'type' and target is not None and (
+          (prev.get('target_uid') is not None and prev.get('target_uid') == target.uid)
+          or actions_lib.bbox_iou(prev.get('target_bbox'), target.bbox) >= 0.5))
+      # typing again into the field the previous step typed into is a correction: the field is cleared first
+      # (the user's feedback: select all and retype), whatever the new text is
+      retype = bool(same_field and target is not None and not target.empty_field)
+      if text != argument or retype:
+        rec.type_fix = {'original': argument, 'text': text, 'clear': retype,
+                        'clear_len': (len(target.label or '') + 4) if retype else 0,
+                        'clear_tap': list(_xy(target.tap)) if retype else None}
+        rec.argument = text
   elif q1.startswith('swipe_'):
-    path, rule = actions_lib.swipe_path(q1, sc)
+    if swipe_rule == 'v9':
+      path, rule = actions_lib.swipe_path_v9(q1, sc)
+      if path is None:
+        rec.invalid_reason = rule
+        return rec
+    else:
+      path, rule = actions_lib.swipe_path(q1, sc)
     rec.swipe = [int(v) for v in path]
     rec.swipe_rule = rule
   elif q1 == 'open_app':
@@ -175,6 +213,15 @@ def execute(env, rec: ActionRecord) -> ActionRecord:
     rec.executed = False
     return rec
   try:
+    fix = rec.type_fix or {}
+    if fix.get('clear'):
+      try:
+        clear_field(env, fix.get('clear_tap'), int(fix.get('clear_len') or 0))
+        fix['cleared'] = True
+      except Exception as e:  # pylint: disable=broad-except
+        # the text is still typed (appended, as before v9); the failure is recorded
+        fix['cleared'] = False
+        fix['clear_error'] = f'{type(e).__name__}: {e}'[:500]
     action = to_json_action(d)
     env.execute_action(action)
     rec.executed = True
@@ -188,6 +235,30 @@ def execute(env, rec: ActionRecord) -> ActionRecord:
     except Exception as e:  # pylint: disable=broad-except
       rec.error = (rec.error or '') + f' | interaction_cache: {type(e).__name__}: {e}'
   return rec
+
+
+def _controller(env):
+  return getattr(env, 'controller', None)
+
+
+def clear_field(env, tap, n: int) -> None:
+  """v9: tap the field, move the cursor to its end and delete n characters (one adb call per key list)."""
+  from android_world.env import adb_utils  # pylint: disable=import-outside-toplevel
+
+  ctl = _controller(env)
+  if ctl is None:
+    raise RuntimeError('env has no controller for clearing a field')
+  if tap is not None:
+    adb_utils.issue_generic_request(['shell', 'input', 'tap', str(int(tap[0])), str(int(tap[1]))], ctl)
+    time.sleep(0.5)
+  n = max(1, min(int(n), 200))
+  adb_utils.issue_generic_request(['shell', 'input', 'keyevent', 'KEYCODE_MOVE_END'] + ['KEYCODE_DEL'] * n, ctl)
+  time.sleep(0.3)
+
+
+def press_back(env) -> None:
+  """v9: Back after a swipe that opened the notification shade (same JSONAction path as a 'back' action)."""
+  env.execute_action(to_json_action({'action_type': 'navigate_back'}))
 
 
 def answer_is_set(env, text: str | None) -> bool:

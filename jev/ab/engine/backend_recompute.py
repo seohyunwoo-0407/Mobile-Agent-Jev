@@ -119,7 +119,9 @@ class AKVBackend(RecomputeBackend):
        prefilled, with the explicit mRoPE positions of the full ids sliced at L; afterwards the cache
        is cropped back to L, so every B call of the step reuses the same prefix. Otherwise: a full
        recompute (as S2). The screen's vision tokens are never recomputed by B.
-    The kept cache is dropped at commit / close and replaced by the next A call. OP: unchanged.
+    The kept cache is dropped at commit / close and replaced by the next A call.
+    OP (v8 cascade, 2026-12-10): same prefix reuse as B, then a greedy decode on the cache (text positions
+    continue by +1 on all three mRoPE axes), then the cache is cropped back to L. Otherwise: full recompute.
     Call record kv: reused_tokens = L (B), saved_tokens = cached tokens (A).
     """
 
@@ -132,9 +134,105 @@ class AKVBackend(RecomputeBackend):
     def _drop(self, sess) -> None:
         self._a.pop(getattr(sess, "session_id", None), None)
 
+    def _prefix(self, sess, br):
+        """(entry, L) when br continues the kept A prefix (no image token after L), else None."""
+        ent = self._a.get(sess.session_id)
+        ids = br.ids
+        if ent is None or br.image is None:
+            return None
+        L = _lcp(ent["ids"], ids)
+        if L == 0 or L >= len(ids) or self.st.image_pad in ids[L:] or self.st.vision_end in ids[L:]:
+            return None
+        return ent, L
+
+    def _build_p(self, sess, br) -> float:
+        """v4: compute and keep the KV of the step prefix P = br.ids[:p_len] (trunk, screen, screen elements) when the
+        kept entry does not already cover it; V and A of the same step then branch from it. Returns seconds spent."""
+        import torch
+        from transformers import DynamicCache
+
+        p_len = int(br.meta.get("p_len") or 0)
+        ent = self._a.get(sess.session_id)
+        if p_len <= 0 or br.image is None:
+            return 0.0
+        if ent is not None and _lcp(ent["ids"], br.ids) >= p_len:
+            return 0.0
+        self._drop(sess)
+        ids = br.ids[:p_len]
+        x = torch.tensor([ids], dtype=torch.long, device=self.device)
+        am = torch.ones_like(x)
+        grid = br.image.image_grid_thw.to(self.device)
+        with torch.inference_mode():
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            pos = self.positions(x, am, grid)
+            cache = DynamicCache()
+            self.model(input_ids=x, attention_mask=am, position_ids=pos, past_key_values=cache, use_cache=True,
+                       logits_to_keep=1, pixel_values=br.image.pixel_values.to(self.device), image_grid_thw=grid)
+            torch.cuda.synchronize()
+            dt = time.perf_counter() - t0
+        self._a[sess.session_id] = {"cache": cache, "ids": list(ids), "step": br.step, "built": "P"}
+        return dt
+
+    def _generate_on_prefix(self, br, ent, L, max_new_tokens: int, keep: bool = False) -> GenOut:
+        import torch
+
+        ids = br.ids
+        cache = ent["cache"]
+        before = int(cache.get_seq_length())
+        eos = set(self.st.eos_ids)
+        x = torch.tensor([ids], dtype=torch.long, device=self.device)
+        am = torch.ones_like(x)
+        gen = []
+        with torch.inference_mode():
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            if before > L:
+                cache.crop(L)
+                ent["ids"] = ent["ids"][:L]
+            pos = self.positions(x, am, br.image.image_grid_thw.to(self.device))
+            out = self.model(input_ids=x[:, L:], attention_mask=am, position_ids=pos[:, :, L:],
+                             past_key_values=cache, use_cache=True, logits_to_keep=1)
+            tok = int(out.logits[0, -1].argmax())
+            torch.cuda.synchronize()
+            t1 = time.perf_counter()
+            gen.append(tok)
+            nxt = pos[:, :, -1:] + 1
+            while tok not in eos and len(gen) < int(max_new_tokens):
+                am = torch.cat([am, torch.ones((1, 1), dtype=am.dtype, device=am.device)], dim=1)
+                out = self.model(input_ids=torch.tensor([[tok]], device=self.device), attention_mask=am,
+                                 position_ids=nxt, past_key_values=cache, use_cache=True, logits_to_keep=1)
+                tok = int(out.logits[0, -1].argmax())
+                gen.append(tok)
+                nxt = nxt + 1
+            if keep:     # v4: an A call on the kept prefix keeps its own KV (prompt + output) for B
+                ent["ids"] = list(ids) + gen[:-1]
+            else:
+                cache.crop(L)
+            torch.cuda.synchronize()
+            t2 = time.perf_counter()
+        after = int(cache.get_seq_length())
+        return GenOut(ids=gen, prefill_s=t1 - t0, decode_s=t2 - t1,
+                      kv=KVStats(reused_tokens=L, cache_len_before=before, cache_len_after=after,
+                                 saved_tokens=after if keep else 0), hook_calls=len(gen),
+                      generate_s=t2 - t0)
+
     def generate(self, sess, br, max_new_tokens: int) -> GenOut:
+        if br.kind == "OP":
+            p = self._prefix(sess, br)
+            if p is not None:
+                return self._generate_on_prefix(br, p[0], p[1], max_new_tokens)
+            return super().generate(sess, br, max_new_tokens)
         if br.kind != "A":
             return super().generate(sess, br, max_new_tokens)
+        # v4: A on the kept prefix P of this step (built by a V call, or a previous A call of the step: a repair)
+        p_len = int(br.meta.get("p_len") or 0)
+        ent = self._a.get(sess.session_id)
+        if p_len > 0 and ent is not None and ent.get("step") == br.step:
+            L = _lcp(ent["ids"], br.ids)
+            if L >= p_len and L < len(br.ids) and self.st.image_pad not in br.ids[L:] \
+                    and self.st.vision_end not in br.ids[L:]:
+                return self._generate_on_prefix(br, ent, L, max_new_tokens, keep=True)
         import torch
         from transformers import LogitsProcessorList
 
@@ -166,6 +264,7 @@ class AKVBackend(RecomputeBackend):
     def readout(self, sess, br) -> ReadoutOut:
         import torch
 
+        p_s = self._build_p(sess, br) if br.kind == "V" else 0.0
         ent = self._a.get(sess.session_id)
         ids = br.ids
         if ent is None or br.image is None:
@@ -191,8 +290,9 @@ class AKVBackend(RecomputeBackend):
             torch.cuda.synchronize()
             dt = time.perf_counter() - t0
             last = last.cpu()
-        return ReadoutOut(last_logits=last, prefill_s=dt,
-                          kv=KVStats(reused_tokens=L, cache_len_before=before, cache_len_after=L))
+        return ReadoutOut(last_logits=last, prefill_s=dt + p_s,
+                          kv=KVStats(reused_tokens=0 if p_s else L, cache_len_before=before, cache_len_after=L,
+                                     saved_tokens=L if p_s else 0))
 
     def on_commit(self, sess, appended):
         self._drop(sess)

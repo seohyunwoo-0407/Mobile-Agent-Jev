@@ -172,8 +172,8 @@ def image_segment(st: SegTokenizer, n_pad: int, step: int | None = None) -> Segm
     return Segment(kind="image", step=step, ids=ids, text=text, n_vision=int(n_pad))
 
 
-def initial_trunk(st: SegTokenizer, goal: str, b_context: str = "trunk") -> list[Segment]:
-    return [text_segment(st, "system", None, P.system_segment_text(b_context)),
+def initial_trunk(st: SegTokenizer, goal: str, b_context: str = "trunk", swipe_names: str = "finger") -> list[Segment]:
+    return [text_segment(st, "system", None, P.system_segment_text(b_context, swipe_names)),
             text_segment(st, "task", None, P.task_segment_text(goal))]
 
 
@@ -191,15 +191,34 @@ def action_segment(st: SegTokenizer, step: int, action_desc: str) -> Segment:
     return text_segment(st, "action", step, P.action_segment_text(step + 1, action_desc))
 
 
-def a_turn_segments(st: SegTokenizer, step: int, n_pad: int, delta: Segment, a_format: str = "short"
-                    ) -> list[Segment]:
+def a_turn_segments(st: SegTokenizer, step: int, n_pad: int, delta: Segment, a_format: str = "short",
+                    a_cands: str | None = None, guard: bool = False, note_rule: bool = False,
+                    a_note: str | None = None, a_goals: str | None = None) -> list[Segment]:
     """v8 (b_context 'after_a'): A's branch after the trunk (image, a_instr, tail), A's output ids (the
-    staged delta segment), and B_TURN_TEXT, which closes A's turn and opens B's user turn."""
-    return [image_segment(st, n_pad, step),
-            text_segment(st, "a_instr", step, P.a_instruction_text(step + 1, a_format)),
+    staged delta segment), and B_TURN_TEXT, which closes A's turn and opens B's user turn.
+    v9: `a_note` (the note segment text A saw after its instruction) and `note_rule` (session a_note)."""
+    return [image_segment(st, n_pad, step)] + _a_cands_segs(st, step, a_cands) + [
+            text_segment(st, "a_instr", step, P.a_instruction_text(step + 1, a_format, cands=a_cands is not None,
+                                                                  guard=guard, note=note_rule))] + \
+        _a_note_segs(st, step, a_note) + _a_goals_segs(st, step, a_goals) + [
             tail_segment(st, step),
             Segment(kind="a_output", step=step, ids=list(delta.ids), text=delta.text),
             text_segment(st, "b_turn", step, P.B_TURN_TEXT)]
+
+
+def _a_cands_segs(st: SegTokenizer, step: int, a_cands: str | None) -> list[Segment]:
+    """v8 a_cands: the screen-element list A sees (between the image and its instruction)."""
+    return [] if a_cands is None else [text_segment(st, "a_cands", step, a_cands)]
+
+
+def _a_note_segs(st: SegTokenizer, step: int, a_note: str | None) -> list[Segment]:
+    """v9: the code-written note A sees after its instruction (end of A's input; the trunk is unchanged)."""
+    return [] if a_note is None else [text_segment(st, "a_note", step, a_note)]
+
+
+def _a_goals_segs(st: SegTokenizer, step: int, a_goals: str | None) -> list[Segment]:
+    """v4 sub-goal tracking: the sub-goal status block A sees after the note (end of A's input)."""
+    return [] if a_goals is None else [text_segment(st, "a_goals", step, a_goals)]
 
 
 def tail_segment(st: SegTokenizer, step: int | None) -> Segment:
@@ -237,25 +256,52 @@ def reverse_option_lines(text: str, letters: str, n: int) -> tuple[str, list[int
 # branch builders (no model call)
 # ------------------------------------------------------------------------------------------
 def build_a(st: SegTokenizer, trunk: list[Segment], step: int, image: ImageInputs | None, n_pad: int | None = None,
-            a_format: str = "short") -> Branch:
+            a_format: str = "short", a_cands: str | None = None, guard: bool = False, note_rule: bool = False,
+            a_note: str | None = None, a_goals: str | None = None) -> Branch:
     n = image.n_pad if image is not None else int(n_pad or 0)
     T = seg_len(trunk)
-    segs = list(trunk) + [image_segment(st, n, step),
-                          text_segment(st, "a_instr", step, P.a_instruction_text(step + 1, a_format)),
-                          tail_segment(st, step)]
+    segs = list(trunk) + [image_segment(st, n, step)] + _a_cands_segs(st, step, a_cands) + [
+        text_segment(st, "a_instr", step, P.a_instruction_text(step + 1, a_format, cands=a_cands is not None,
+                                                              guard=guard, note=note_rule))] + \
+        _a_note_segs(st, step, a_note) + _a_goals_segs(st, step, a_goals) + [tail_segment(st, step)]
+    p_len = T + seg_len(segs[len(trunk):len(trunk) + 1 + (1 if a_cands is not None else 0)])
     return Branch(kind="A", step=step, segments=segs, trunk_len=T, shared_len=T, image=image, labels=None,
-                  label_ids=None, n_trunk_segments=len(trunk), meta={"question": None})
+                  label_ids=None, n_trunk_segments=len(trunk), meta={"question": None, "p_len": p_len})
+
+
+def build_v(st: SegTokenizer, trunk: list[Segment], step: int, image: ImageInputs, v_text: str, label_ids: list[int],
+            a_cands: str | None = None) -> Branch:
+    """v4 V branch = trunk, image, [a_cands], v_instr, tail. Its prefix P (trunk, image, a_cands) is exactly A's
+    branch up to A's instruction, so the current A's conclusion is not in V's input and the backend can share the
+    KV of P between V, A (and a repair A call) of the same step."""
+    T = seg_len(trunk)
+    p = [image_segment(st, image.n_pad, step)] + _a_cands_segs(st, step, a_cands)
+    segs = list(trunk) + p + [text_segment(st, "v_instr", step, v_text), tail_segment(st, step)]
+    return Branch(kind="V", step=step, segments=segs, trunk_len=T, shared_len=T + seg_len(p), image=image,
+                  labels=list(P.V_LETTERS), label_ids=list(label_ids), n_trunk_segments=len(trunk),
+                  meta={"question": "V", "p_len": T + seg_len(p)})
 
 
 def build_op(st: SegTokenizer, trunk: list[Segment], pending: list[Segment], step: int, image: ImageInputs | None,
-             action_type: str, n_pad: int | None = None) -> Branch:
+             action_type: str, n_pad: int | None = None, a_turn: list[Segment] | None = None,
+             instr_text: str | None = None) -> Branch:
+    """Operator branch. v8 (cascade, 2026-12-10): with `a_turn` (b_context 'after_a') the operator is asked right
+    after A's turn, like B (A's prompt + output are its prefix, so backend a_kv reuses A's KV); `image` is then A's
+    screen and no second image segment is added."""
     n = image.n_pad if image is not None else int(n_pad or 0)
     T = seg_len(trunk)
-    segs = list(trunk) + list(pending) + [
-        image_segment(st, n, step),
-        text_segment(st, "op_instr", step, P.op_instruction_text(step + 1, action_type)),
-        tail_segment(st, step)]
-    return Branch(kind="OP", step=step, segments=segs, trunk_len=T, shared_len=T + seg_len(pending), image=image,
+    if a_turn is not None:
+        prefix = list(a_turn)
+        segs = list(trunk) + prefix + [
+            text_segment(st, "op_instr", step, instr_text or P.op_instruction_text(step + 1, action_type)),
+            tail_segment(st, step)]
+    else:
+        prefix = list(pending)
+        segs = list(trunk) + prefix + [
+            image_segment(st, n, step),
+            text_segment(st, "op_instr", step, P.op_instruction_text(step + 1, action_type)),
+            tail_segment(st, step)]
+    return Branch(kind="OP", step=step, segments=segs, trunk_len=T, shared_len=T + seg_len(prefix), image=image,
                   labels=None, label_ids=None, n_trunk_segments=len(trunk),
                   meta={"question": None, "action_type": action_type})
 
@@ -265,7 +311,8 @@ def build_b(st: SegTokenizer, trunk: list[Segment], pending: list[Segment], step
             option_letters: list[str], action_type: str | None = None, argument: str | None = None,
             part: str | None = None, q1_mode: str = "unlabeled", q1_letters: str = Q1_LETTERS_UPPER,
             reverse_q1: bool = False, meta: dict | None = None, none_label: str | None = None,
-            a_turn: list[Segment] | None = None, image: ImageInputs | None = None) -> Branch:
+            a_turn: list[Segment] | None = None, image: ImageInputs | None = None,
+            swipe_names: str = "finger") -> Branch:
     """B branch.
 
     Q1: `bodies` is the candidate list shown as context (`q1_mode` 'unlabeled' -> bullets,
@@ -294,7 +341,7 @@ def build_b(st: SegTokenizer, trunk: list[Segment], pending: list[Segment], step
                                      P.cands_segment_text(bodies or [], keyboard_visible, labels=labels)))
         elif q1_mode != "none":
             raise ValueError(f"bad q1 mode {q1_mode!r}")
-        instr = P.q1_instruction_text(k, letters=q1_letters, screen=screen)
+        instr = P.q1_instruction_text(k, letters=q1_letters, screen=screen, swipe_names=swipe_names)
         if reverse_q1:
             instr, order = reverse_option_lines(instr, q1_letters, len(option_letters))
         segs.append(text_segment(st, "b_instr", step, instr))
@@ -310,6 +357,10 @@ def build_b(st: SegTokenizer, trunk: list[Segment], pending: list[Segment], step
             raise ValueError("the none label must differ from the candidate labels")
         if action_type == "open_app":
             segs.append(text_segment(st, "cands", step, P.apps_segment_text(labels)))
+        elif action_type == "scroll":
+            segs.append(text_segment(st, "cands", step, P.scroll_dirs_segment_text(labels, bodies)))
+        elif action_type == "subgoal":      # v4 sub-goal tracking
+            segs.append(text_segment(st, "cands", step, P.subgoals_segment_text(labels, bodies)))
         else:
             segs.append(text_segment(st, "cands", step,
                                      P.cands_segment_text(bodies, keyboard_visible, labels=labels, part=part)))

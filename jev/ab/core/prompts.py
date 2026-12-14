@@ -30,7 +30,9 @@ from jev.ab.core.actions import APP_LINES, Q1_NAMES
 # screen (engine b_context 'after_a': other system sentence on the executor, B_TURN_TEXT, one sentence in the
 # Q1 / Q2 question); Q2 can ask for the app of an open_app whose Argument A left out (apps_segment_text).
 # With b_context 'trunk' and no app question every text is exactly v7's.
-PROMPT_VERSION = "ab-prompts-v8"
+# v9 (user, 2026-12-14, 44-task failure analysis): optional texts only (session swipe_names 'content', a_note; the
+# argument question, the scroll-direction question and the note segment); with the v8 settings every text is v8's.
+PROMPT_VERSION = "ab-prompts-v9"
 
 IM_START = "<|im_start|>"
 IM_END = "<|im_end|>"
@@ -116,6 +118,10 @@ Q1_OPTION_TEXT = {
     "swipe_left": "swipe_left (show content further right)",
     "swipe_right": "swipe_right (show content further left)",
 }
+Q1_OPTION_TEXT_CONTENT = dict(Q1_OPTION_TEXT, **{
+    "swipe_up": "show_below (scroll to see what is further down)",
+    "swipe_down": "show_above (scroll to see what is further up)",
+})
 
 ARG_MAX_CHARS = 120
 
@@ -136,19 +142,48 @@ _EXECUTOR_AFTER_A = ("The executor sees the same screen and the planner's Update
                      "of screen elements.")
 
 
-def system_text(b_context: str = "trunk") -> str:
+# v9 swipe_names 'content' (user, 2026-12-14: A wrote swipe_down for "scroll down to find it" on 17 of 18 steps):
+# the vertical swipes are named by what comes into view; there is no notification-panel swipe.
+_SWIPE_FINGER_TEXT = (
+    "- swipe_up, swipe_down, swipe_left, swipe_right: move the finger across the screen in that direction. "
+    "swipe_up shows what is further down, swipe_down shows what is further up, "
+    "swipe_left shows what is further right, swipe_right shows what is further left. "
+    "A horizontal swipe is made on the row of tabs or chips, or on the slider, if the screen has one. "
+    "swipe_down on a screen that cannot scroll up pulls down the notification panel from the top edge.\n")
+_SWIPE_CONTENT_TEXT = (
+    "- show_below, show_above: scroll the list or page so that what is further down (show_below) or further up "
+    "(show_above) comes into view. If the screen cannot scroll that way, nothing is done.\n"
+    "- swipe_left, swipe_right: move the finger across the screen in that direction. swipe_left shows what is "
+    "further right, swipe_right shows what is further left. A horizontal swipe is made on the row of tabs or chips, "
+    "or on the slider, if the screen has one.\n")
+_SWIPE_TIP_FINGER = ("- To see more content, swipe. If swiping the same way no longer changes the screen, the end is "
+                     "reached; try something else. Horizontal rows of tags may need swipe_left or swipe_right.\n")
+_SWIPE_TIP_CONTENT = ("- To see more content, use show_below or show_above. If that no longer changes the screen, the "
+                      "end is reached; try something else. Horizontal rows of tags may need swipe_left or "
+                      "swipe_right.\n")
+
+
+def system_text(b_context: str = "trunk", swipe_names: str = "finger") -> str:
   if b_context == "trunk":
-    return SYSTEM_TEXT
-  if b_context == "after_a":
+    out = SYSTEM_TEXT
+  elif b_context == "after_a":
     out = SYSTEM_TEXT.replace(_EXECUTOR_TRUNK, _EXECUTOR_AFTER_A)
     if out == SYSTEM_TEXT:
       raise AssertionError("executor sentence not found in SYSTEM_TEXT")
-    return out
-  raise ValueError(f"unknown b_context {b_context!r}")
+  else:
+    raise ValueError(f"unknown b_context {b_context!r}")
+  if swipe_names == "content":
+    for a, b in ((_SWIPE_FINGER_TEXT, _SWIPE_CONTENT_TEXT), (_SWIPE_TIP_FINGER, _SWIPE_TIP_CONTENT)):
+      if a not in out:
+        raise AssertionError("swipe text not found in SYSTEM_TEXT")
+      out = out.replace(a, b)
+  elif swipe_names != "finger":
+    raise ValueError(f"unknown swipe_names {swipe_names!r}")
+  return out
 
 
-def system_segment_text(b_context: str = "trunk") -> str:
-  return f"{IM_START}system\n{system_text(b_context)}{IM_END}\n"
+def system_segment_text(b_context: str = "trunk", swipe_names: str = "finger") -> str:
+  return f"{IM_START}system\n{system_text(b_context, swipe_names)}{IM_END}\n"
 
 
 def task_notes(goal: str) -> list:
@@ -199,9 +234,12 @@ THEN_MAX = 3
 NOT_CHECKED_TEXT = "not checked: the planner did not look at this screen."
 
 
-def a_instruction_text(k: int, a_format: str = "short") -> str:
+def a_instruction_text(k: int, a_format: str = "short", cands: bool = False, guard: bool = False,
+                       note: bool = False) -> str:
   if a_format == "long":
-    return a_instruction_text_long(k)
+    return a_instruction_text_long(k, cands, guard, note)
+  if note:
+    raise ValueError("a_note needs a_format 'long'")
   first = k == 1
   obs = ("What the starting screen shows, in at most 2 sentences." if first else
          "Whether the actions after your previous Update worked and what changed on the screen, in at most "
@@ -235,8 +273,43 @@ def a_instruction_text(k: int, a_format: str = "short") -> str:
   )
 
 
-def a_instruction_text_long(k: int) -> str:
-  """a_format 'long': the v8 sections without word / sentence limits, Observation first."""
+# v8 a_cands. First wording (devcheck11 try 1, stopped after task 1) made A write only the action word in Next
+# ("click") and the element name in Argument on all 20 steps; this wording names both in Next with an example.
+A_CANDS_NEXT_TEXT = ("One sentence: the single action to do now, with its action type and its target, for example: "
+                     "click \"Save\". If the target is in the screen element list above, name it exactly as it is "
+                     "written there (the quoted text or id, without its position); otherwise describe it and give its "
+                     "position as (x, y). The target goes in this sentence, not in Argument.")
+
+
+# v8 infeasible_guard (user, 2026-12-10: an app missing from the screen is no reason to stop): added to the Status
+# line; the orchestrator also does not end the episode on such an infeasible (agent.infeasible_guard).
+INFEASIBLE_GUARD_TEXT = (" Use infeasible only if the request cannot be done even after trying. An app or element "
+                         "that is not on the screen is never a reason: open the app with open_app, or look for the "
+                         "element (for example by swiping).")
+
+
+# v9 a_note (user, 2026-12-14): the code-written note about the previous action follows A's instruction (end of A's
+# input, so the trunk stays the same); this sentence in the instruction says how to use it.
+A_NOTE_RULE_TEXT = (" A note from the system may follow these instructions; it states facts about your previous "
+                    "action. If it says that an action did not work, do not plan that same action again.")
+NOTE_HEAD = "### Note from the system ###"
+
+
+def a_note_segment_text(lines) -> str:
+  """v9: the note segment after A's instruction (one fact per line)."""
+  body = "\n".join(escape_specials(" ".join(str(x).split())) for x in lines if str(x).strip())
+  return f"\n\n{NOTE_HEAD}\n{body}"
+
+
+# v9 (user, 2026-12-14): orchestrator note when A's infeasible is not accepted in the first steps.
+INFEASIBLE_EARLY_NOTE = ("Infeasible is not accepted at this step: the request has only just been started. Find a way "
+                         "to carry it out (for example open the app with open_app, or scroll to find what is missing) "
+                         "and write that action in Next.")
+
+
+def a_instruction_text_long(k: int, cands: bool = False, guard: bool = False, note: bool = False) -> str:
+  """a_format 'long': the v8 sections without word / sentence limits, Observation first. `cands` (a_cands): the
+  screen-element list stands between the image and this text, and Next names a listed element."""
   first = k == 1
   obs = ("Describe what the starting screen shows that matters for the request." if first else
          "Check the current screen carefully: did the actions after your previous Update work, and what "
@@ -247,17 +320,20 @@ def a_instruction_text_long(k: int) -> str:
           "Write exactly: unchanged. Only if the plan must change, write the full new plan instead.")
   return (
       "### Your turn: planner ###\n"
-      "You are the planner. The image above is the current screen. Read the request and the steps so far, "
+      "You are the planner. The image above is the current screen"
+      + (", and the screen element list above names the elements on it" if cands else "")
+      + ". Read the request and the steps so far, "
       f"look at the screen, and write Update {k} in exactly this format, with the five sections in this order "
       "and no blank lines:\n"
       "### Observation ###\n"
       f"{obs}\n"
       "### Status ###\n"
       "Based on the Observation: continue, done (the request is fully completed, as the screen shows) or "
-      "infeasible (the request cannot be completed).\n"
+      "infeasible (the request cannot be completed)." + (INFEASIBLE_GUARD_TEXT if guard else "") + "\n"
       "### Next ###\n"
-      "One sentence: the single action to do now. Name the element exactly as it is written on the screen. "
-      "If it has no text, describe its icon and give its position as (x, y).\n"
+      + (A_CANDS_NEXT_TEXT + "\n" if cands else
+         "One sentence: the single action to do now. Name the element exactly as it is written on the screen. "
+         "If it has no text, describe its icon and give its position as (x, y).\n") +
       "### Argument ###\n"
       "Only when Next is a type, open_app or answer action: the text to type, the app name, or the answer. "
       "For any other action write exactly: none\n"
@@ -266,6 +342,7 @@ def a_instruction_text_long(k: int) -> str:
       "Write nothing else and never leave a blank line between sections. "
       "If the last two actions did not work, do something different instead of repeating them. "
       "If the request is a question, as soon as you know the answer, put it in Argument and set Status to done."
+      + (A_NOTE_RULE_TEXT if note else "")
   )
 
 
@@ -297,10 +374,12 @@ PLAYOFF_PART_TEXT = "best of each part"
 SCREEN_SENTENCE = "The screen is the image above. "   # v8, b_context 'after_a'
 
 
-def q1_instruction_text(k: int, letters: str = "ABCDEFGHIJKL", screen: bool = False) -> str:
+def q1_instruction_text(k: int, letters: str = "ABCDEFGHIJKL", screen: bool = False,
+                        swipe_names: str = "finger") -> str:
   if len(letters) < len(Q1_NAMES):
     raise ValueError("need 12 letters")
-  opts = "\n".join(f"{letters[i]}. {Q1_OPTION_TEXT.get(n, n)}" for i, n in enumerate(Q1_NAMES))
+  table = Q1_OPTION_TEXT_CONTENT if swipe_names == "content" else Q1_OPTION_TEXT
+  opts = "\n".join(f"{letters[i]}. {table.get(n, n)}" for i, n in enumerate(Q1_NAMES))
   scr = SCREEN_SENTENCE if screen else ""
   return ("### Your turn: executor ###\n"
           f"You are the executor. {scr}Which action type carries out the Next line of Update {k}?\n"
@@ -314,6 +393,27 @@ def _clean_arg(arg: Optional[str]) -> str:
 
 
 Q2_NONE_OPTION_TEXT = "none of the elements above matches"
+
+
+# v9 (user, 2026-12-14): B's none ("the element is not on the screen") leads to a scroll; B picks the direction
+# among the ones the screen can scroll (the orchestrator sends them as options, swipe name -> SCROLL_DIR_TEXT).
+SCROLL_DIR_TEXT = {"swipe_up": "show what is further down", "swipe_down": "show what is further up",
+                   "swipe_left": "show what is further right on the scrolling row",
+                   "swipe_right": "show what is further left on the scrolling row"}
+
+
+def scroll_dirs_segment_text(labels: list, bodies: list) -> str:
+  if len(labels) < len(bodies):
+    raise ValueError(f"{len(bodies)} directions but {len(labels)} labels")
+  return ("### Scroll directions ###\n" + "\n".join(f"{l}. {escape_specials(b)}" for l, b in zip(labels, bodies))
+          + "\n\n")
+
+
+def arg_instruction_text(k: int) -> str:
+  """v9 (user, 2026-12-14): asked right after A's turn when its Next is a type action but its Argument is none."""
+  return ("### Your turn: planner ###\n"
+          f"The Next line of your Update {k} is a type action, but its Argument is none. Write only the exact text "
+          "to type, on one line, with nothing else.")
 
 
 def apps_segment_text(labels: list) -> str:
@@ -340,6 +440,11 @@ def q2_instruction_text(k: int, action_type: str, argument: Optional[str] = None
   elif action_type == "type":
     body = (f"The action type is type. The text to type is \"{_clean_arg(argument)}\". Which text field above "
             f"should receive it, to carry out the Next line of Update {k}?")
+  elif action_type == "scroll":
+    body = (f"The element for the Next line of Update {k} is not on the screen. Which way should the screen be "
+            "scrolled to find it?")
+  elif action_type == "subgoal":     # v4 sub-goal tracking
+    body = f"Which sub-goal of the plan above does the Next line of Update {k} work on?"
   else:
     raise ValueError(f"Q2 is only asked for click, long_press, type, open_app; got {action_type!r}")
   if screen:
@@ -387,3 +492,122 @@ def plan_update_text(next_: str, argument: Optional[str], then=None) -> str:
       f"### Status ###\ncontinue\n### Next ###\n{' '.join(str(next_ or '').split())}\n"
       f"### Argument ###\n{argument or 'none'}\n### Then ###\n{then_lines_text(then)}\n"
       f"### Observation ###\n{NOT_CHECKED_TEXT}")
+
+
+# ================================================================== v4 (user, 2026-12-14, Notion "v4")
+# Verification (V), re-planning (repair) and sub-goal texts. They are used only with the v4 options (verify mode,
+# reasoning policy, sub-goal tracking); with those off every text above is unchanged (PROMPT_VERSION stays v9).
+# Their own version string goes into every v4 record.
+V4_PROMPT_VERSION = "ab-v4-prompts-1"
+V_LETTERS = "ABC"
+
+# V branch = trunk, image, [screen elements], v_instr, tail: the same prefix P as A's branch up to (not including)
+# A's instruction, so the current A's conclusion is not in V's input. Option meanings are fixed per question.
+_V_HEAD = ("### Your turn: checker ###\n"
+           "You are the checker. The image above is the current screen")
+_V_HEAD_CANDS = ", and the screen element list above names the elements on it"
+_V_HEAD_END = (". Use the user request, the current screen and the steps so far (the executed actions are the "
+               "Action lines).\n")
+
+V_QUESTIONS = {
+    # task end: is every condition of the request met?
+    "completion": (
+        "Is the request completed? Check every requested condition, including any instruction to leave something "
+        "unchanged.\n"
+        "A. The available evidence supports completion of all required conditions.\n"
+        "B. At least one required condition is visibly unmet.\n"
+        "C. The available evidence is insufficient to decide."),
+    # task end, the request asks for information (the answer is given separately)
+    "completion_answer": (
+        "The request asks for information. Have the screen and the steps so far shown everything needed to answer "
+        "it completely?\n"
+        "A. Yes: all the information the answer needs has been seen.\n"
+        "B. No: some information the answer needs has visibly not been seen yet.\n"
+        "C. The available evidence is insufficient to decide."),
+    # A wants to give up
+    "infeasible": (
+        "Can the request still be carried out?\n"
+        "A. No: the screen or the steps so far show a real obstacle that makes it impossible (for example an error "
+        "message, or the item is shown not to exist after looking for it).\n"
+        "B. Yes: there is still a way to try (an app to open, a screen or menu to visit, a search, a scroll).\n"
+        "C. The available evidence is insufficient to decide."),
+    # before an action that is hard to undo (delete, send, ...)
+    "pre_action": (
+        "The next action will be: {action}. It is hard to undo. Does it act on the right target for the request?\n"
+        "A. Yes: the action and its target match what the request asks.\n"
+        "B. No: the action or its target does not match the request (for example a wrong item, or something the "
+        "request says to keep).\n"
+        "C. The available evidence is insufficient to decide."),
+    # sub-goal check (sub-goal tracking)
+    "subgoal": (
+        "One sub-goal of the plan is: \"{subgoal}\". Do the current screen and the steps so far show that this "
+        "sub-goal has been achieved?\n"
+        "A. Yes, it has been achieved.\n"
+        "B. No, it has visibly not been achieved.\n"
+        "C. The screen does not show enough to tell."),
+}
+V_TAIL_TEXT = "Reply with only the letter."
+V_FACTS_HEAD = "Facts checked by the system:"
+
+
+def v_instruction_text(question: str, cands: bool = False, facts=None, **kw) -> str:
+  """v4 V question (labels A, B, C). `facts`: lines of CPU-checked facts (never the planner's conclusion)."""
+  if question not in V_QUESTIONS:
+    raise ValueError(f"unknown V question {question!r}")
+  body = V_QUESTIONS[question]
+  if kw:
+    body = body.format(**{k: escape_specials(" ".join(str(v).split()))[:300] for k, v in kw.items()})
+  out = _V_HEAD + (_V_HEAD_CANDS if cands else "") + _V_HEAD_END
+  lines = [escape_specials(" ".join(str(x).split())) for x in (facts or []) if str(x).strip()]
+  if lines:
+    out += V_FACTS_HEAD + "\n" + "\n".join(f"- {x}" for x in lines) + "\n"
+  return out + body + "\n" + V_TAIL_TEXT
+
+
+# Repair (re-planning): A is called again on the same screen with one of these notes after its instruction (the note
+# segment); its new Update replaces the rejected one, which is never committed.
+REPAIR_NOTES = {
+    "completion": ("Re-check before ending: the system compared the request with the current screen and found that "
+                   "at least one requested condition is not met yet. Check every condition of the request again, "
+                   "and write the action that completes what is still missing."),
+    "completion_unclear": ("Re-check before ending: the system could not confirm on the current screen that every "
+                           "condition of the request is met. Look for the evidence (for example open the item, or "
+                           "check the field) or complete what is still missing."),
+    "infeasible": ("Re-check before giving up: the system found no evidence that the request is impossible. Find "
+                   "another way to carry it out (another screen, menu, search or scroll) and write that action in "
+                   "Next."),
+    "pre_action": ("The planned action ({action}) was held and not done: the system judged that its target does not "
+                   "match the request. Check which item the request asks for before deleting or sending anything, "
+                   "and write the right action."),
+    "stuck": ("The last actions made no progress: {actions}. Review the plan: is the request already completed, or "
+              "is there a different way? Do not repeat those actions."),
+}
+
+
+def repair_note_text(reason: str, **kw) -> str:
+  if reason not in REPAIR_NOTES:
+    raise ValueError(f"unknown repair reason {reason!r}")
+  t = REPAIR_NOTES[reason]
+  if kw:
+    t = t.format(**{k: " ".join(str(v).split())[:300] for k, v in kw.items()})
+  return t
+
+
+# Sub-goal tracking: the sub-goal question asked right after A's turn (like Q2, on A's KV), and the status block A
+# sees at the end of its input (after the note).
+GOALS_HEAD = "### Sub-goal status (checked by the system) ###"
+SUBGOAL_STATUS_TEXT = {"pending": "not started", "attempted": "tried at step {step}, not confirmed yet",
+                       "verified": "done (confirmed on the screen at step {step})"}
+SUBGOAL_MAX_CHARS = 120
+
+
+def subgoals_segment_text(labels: list, bodies: list) -> str:
+  if len(labels) < len(bodies):
+    raise ValueError(f"{len(bodies)} sub-goals but {len(labels)} labels")
+  return ("### Sub-goals of the plan ###\n"
+          + "\n".join(f"{l}. {escape_specials(b)}" for l, b in zip(labels, bodies)) + "\n\n")
+
+
+def a_goals_segment_text(lines) -> str:
+  body = "\n".join(escape_specials(" ".join(str(x).split())) for x in lines if str(x).strip())
+  return f"\n\n{GOALS_HEAD}\n{body}"

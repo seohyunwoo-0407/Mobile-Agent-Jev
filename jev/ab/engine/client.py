@@ -58,9 +58,35 @@ class EngineClient:
     def open_session(self, meta: dict, overrides: dict | None = None) -> dict:
         return self._request("POST", "/v1/ab/sessions", {"meta": meta, "overrides": overrides or {}})
 
-    def a(self, sid: str, step: int, image_path: str, extractor_version: str | None = None) -> dict:
-        return self._request("POST", f"/v1/ab/sessions/{sid}/a", {"step": step, "image_path": image_path,
-                                                                 "extractor_version": extractor_version})
+    def a(self, sid: str, step: int, image_path: str, extractor_version: str | None = None,
+          candidates: list[dict] | None = None, keyboard_visible: bool = False, note: list | None = None,
+          goals: list | None = None, purpose: str | None = None) -> dict:
+        """`candidates` / `keyboard_visible` (v8 a_cands): the screen-element list A sees when the session's
+        a_cands option is on (ignored otherwise). `note` (v9): code-written lines A sees after its instruction.
+        `goals` (v4): sub-goal status lines after the note; `purpose` (v4): logged ('repair:<reason>')."""
+        body = {"step": step, "image_path": image_path, "extractor_version": extractor_version,
+                "candidates": candidates, "keyboard_visible": keyboard_visible}
+        if note:
+            body["note"] = list(note)
+        if goals:
+            body["goals"] = list(goals)
+        if purpose:
+            body["purpose"] = purpose
+        return self._request("POST", f"/v1/ab/sessions/{sid}/a", body)
+
+    def verify(self, sid: str, step: int, image_path: str, question: str, candidates: list[dict] | None = None,
+               keyboard_visible: bool = False, facts: list | None = None, params: dict | None = None,
+               extractor_version: str | None = None, event: str | None = None) -> dict:
+        """v4: one V question (A/B/C) on the step's prefix P (trunk, screen, screen elements)."""
+        return self._request("POST", f"/v1/ab/sessions/{sid}/verify", {
+            "step": step, "image_path": image_path, "question": question, "candidates": candidates,
+            "keyboard_visible": keyboard_visible, "facts": list(facts or []), "params": dict(params or {}),
+            "extractor_version": extractor_version, "event": event})
+
+    def arg(self, sid: str, step: int, extractor_version: str | None = None) -> dict:
+        """v9: the text to type, asked right after A's turn (A's Next is a type action without an Argument)."""
+        return self._request("POST", f"/v1/ab/sessions/{sid}/arg", {"step": step,
+                                                                      "extractor_version": extractor_version})
 
     def b(self, sid: str, step: int, question: str, candidates: list[dict], keyboard_visible: bool,
           action_type: str | None = None, argument: str | None = None, reverse_check: bool | None = None,

@@ -100,8 +100,51 @@ def build_parser() -> argparse.ArgumentParser:
   g.add_argument('--a-format', choices=('short', 'long'), default=None,
                  help='v8 session override (2026-12-10): A section text; long = no length limits, '
                       'Observation first (raise the engine\'s --a-max-new-tokens with it)')
+  g.add_argument('--a-cands', type=_bool, default=None,
+                 help='v8 session override (2026-12-10): A also sees the screen-element list before writing; '
+                      'B\'s Q1 does not repeat it')
+  g.add_argument('--infeasible-guard', type=_bool, default=False,
+                 help='v8 (2026-12-10): A\'s Status text says a missing app / element is no reason for infeasible '
+                      '(session override), and infeasible at step 0 or with an action in Next does not end the episode')
+  g.add_argument('--cascade', type=_bool, default=False,
+                 help='v8 (2026-12-10): weak Q2 none -> B\'s best element; kept none / low element confidence / no '
+                      'candidates on click or long_press -> operator coordinates (after A\'s turn)')
+  g.add_argument('--cascade-threshold', type=float, default=0.5)
+  g.add_argument('--none-accept', type=float, default=0.9)
   g.add_argument('--app-q2', type=_bool, default=False,
                  help='v8: open_app without an Argument -> B picks the app from the app list (not masked)')
+  g.add_argument('--swipe-rule', choices=('v8', 'v9'), default='v8',
+                 help='v9 (2026-12-14): swipe from the centre of the scrollable region, 45%% of its size; no region '
+                      'or cannot scroll that way -> not made (A is told); notification shade opened -> Back')
+  g.add_argument('--swipe-names', choices=('finger', 'content'), default=None,
+                 help='v9 session override: swipe_up/down named by finger motion or by content (show_below/above)')
+  g.add_argument('--a-note', type=_bool, default=None,
+                 help='v9 session override: A\'s instruction has the rule about the system note (needs --progress)')
+  g.add_argument('--q2-scroll', type=_bool, default=False,
+                 help='v9: Q2 none kept (element not on the screen) -> B picks a scroll direction instead of the '
+                      'operator')
+  g.add_argument('--progress', type=_bool, default=False,
+                 help='v9: screen-change / revisit detection: note to A, blocked options in Q1 / Q2')
+  g.add_argument('--stuck-limit', type=int, default=0,
+                 help='v9: this many no-progress steps in a row end the episode (0 = never)')
+  g.add_argument('--arg-reask', type=_bool, default=False,
+                 help='v9: B reads type but A\'s Argument is none -> A\'s turn writes only the text (short decode)')
+  g.add_argument('--no-infeasible-steps', type=int, default=0,
+                 help='v9: infeasible before this step is not accepted (A asked once more with a note)')
+  g.add_argument('--type-fix', type=_bool, default=False,
+                 help='v9: currency sign dropped from a pure amount; typing again into the field just typed into clears it first')
+  # v4 features (Notion v4 page; all off by default = v9 behaviour)
+  g.add_argument('--verify-mode', choices=('off', 'shadow', 'enforce'), default='off',
+                 help='v4 F1: V questions on the step prefix P (A\'s conclusion hidden); shadow = record only')
+  g.add_argument('--verify-events', default='',
+                 help='v4 F1: comma list of completion, infeasible, transition, pre_action')
+  g.add_argument('--verify-accept', type=float, default=0.9,
+                 help='v4 F1: A\'s done is accepted with V\'s P(A) >= this')
+  g.add_argument('--reasoning-policy', choices=('off', 'risk'), default='off',
+                 help='v4 F2: risk = one re-planning A call on a rejected done/infeasible, a held action, a stuck run')
+  g.add_argument('--max-replans-per-step', type=int, default=1, help='v4 F2: re-planning A calls per step')
+  g.add_argument('--subgoal-tracking', type=_bool, default=False,
+                 help='v4 F3: Plan items pending / attempted / verified (B question + V check), shown to A')
   g.add_argument('--keep-ime-labels', default='Delete', help='comma-separated; "" = none')
   g.add_argument('--dry-run', action='store_true',
                  help='print tasks and step budgets (and /health if --engine-url); no device')
@@ -157,6 +200,14 @@ def session_overrides(args) -> dict:
     out['q2_group_none'] = bool(args.q2_group_none)
   if getattr(args, 'a_format', None):
     out['a_format'] = args.a_format
+  if getattr(args, 'a_cands', None) is not None:
+    out['a_cands'] = bool(args.a_cands)
+  if getattr(args, 'infeasible_guard', False):
+    out['infeasible_guard'] = True
+  if getattr(args, 'swipe_names', None):
+    out['swipe_names'] = args.swipe_names
+  if getattr(args, 'a_note', None) is not None:
+    out['a_note'] = bool(args.a_note)
   return out
 
 
@@ -181,7 +232,26 @@ def build_agent(args, env, client, rec, **extra):
                  fallback_threshold=args.fallback_threshold, reverse_check=args.b_reverse_check,
                  session_overrides=session_overrides(args),
                  record_after_state=args.record_after_state, keep_ime_labels=args.keep_ime,
-                 app_q2=bool(getattr(args, 'app_q2', False)), **replan_kwargs(args), **extra)
+                 app_q2=bool(getattr(args, 'app_q2', False)),
+                 infeasible_guard=bool(getattr(args, 'infeasible_guard', False)),
+                 cascade=bool(getattr(args, 'cascade', False)),
+                 cascade_threshold=float(getattr(args, 'cascade_threshold', 0.5)),
+                 none_accept=float(getattr(args, 'none_accept', 0.9)),
+                 swipe_rule=getattr(args, 'swipe_rule', 'v8') or 'v8',
+                 q2_scroll=bool(getattr(args, 'q2_scroll', False)),
+                 progress=bool(getattr(args, 'progress', False)),
+                 stuck_limit=int(getattr(args, 'stuck_limit', 0) or 0),
+                 arg_reask=bool(getattr(args, 'arg_reask', False)),
+                 no_infeasible_steps=int(getattr(args, 'no_infeasible_steps', 0) or 0),
+                 type_fix=bool(getattr(args, 'type_fix', False)),
+                 verify_mode=getattr(args, 'verify_mode', 'off') or 'off',
+                 verify_events=tuple(e.strip() for e in (getattr(args, 'verify_events', '') or '').split(',')
+                                     if e.strip()),
+                 verify_accept=float(getattr(args, 'verify_accept', 0.9)),
+                 reasoning_policy=getattr(args, 'reasoning_policy', 'off') or 'off',
+                 max_replans_per_step=int(getattr(args, 'max_replans_per_step', 1)),
+                 subgoal_tracking=bool(getattr(args, 'subgoal_tracking', False)),
+                 **replan_kwargs(args), **extra)
 
 
 def run_with_env(args, paths, env, client, health, agent_extra=None, suite_hook=None) -> dict:
@@ -228,7 +298,10 @@ def run_with_env(args, paths, env, client, health, agent_extra=None, suite_hook=
           'wait_after_action_seconds', 'extra_settle_seconds', 'type_mode', 'mask_q1',
           'fallback_operator', 'fallback_threshold', 'reverse_check', 'session_overrides',
           'record_after_state', 'keep_ime_labels', 'transition_pause', 'replan_policy',
-          'replan_rules', 'replan_q1_threshold', 'replan_q2_threshold', 'replan_max_skip', 'app_q2')},
+          'replan_rules', 'replan_q1_threshold', 'replan_q2_threshold', 'replan_max_skip', 'app_q2', 'infeasible_guard', 'cascade', 'cascade_threshold', 'none_accept',
+          'swipe_rule', 'q2_scroll', 'progress', 'stuck_limit', 'arg_reask', 'no_infeasible_steps', 'type_fix',
+          'verify_mode', 'verify_events', 'verify_accept', 'reasoning_policy', 'max_replans_per_step',
+          'subgoal_tracking')},
       'n_family_tasks': len(all_names), 'selected_tasks': selected,
       'unseeded_tasks': unseeded, 'unseeded_predecessor_gaps': gaps,
       'suite': tasks_lib.describe_suite(suite),

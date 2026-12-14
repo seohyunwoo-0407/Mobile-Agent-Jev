@@ -204,6 +204,104 @@ def main():
     except ValueError:
         ck.ok("bad a_format refused", True)
 
+    # 7. a_cands (2026-12-10): A sees the screen-element list; B's Q1 does not repeat it ------------------
+    ck.ok("default a_cands off", cfg.a_cands is False)
+    eng.backend = LongFakeBackend(st, 9)
+    c9 = synthetic_candidates(9)
+    sc_ = eng.open_session(dict(meta, episode_dir="a_cands"),
+                           {"a_format": "long", "b_context": "after_a", "a_cands": True})
+    rc_ = eng.run_a(sc_, 0, img_path, candidates=c9, keyboard_visible=False)
+    kinds_a = [s["kind"] for s in rc_["record"]["branch_segments"]]
+    cand_txt = seg_text(st, rc_["record"], "a_cands")
+    instr_c = seg_text(st, rc_["record"], "a_instr")
+    ck.ok("A branch: image, a_cands (bulleted list), a_instr, tail",
+          kinds_a[-4:] == ["image", "a_cands", "a_instr", "tail"] and cand_txt.startswith("### Screen elements ###")
+          and "\n- " in cand_txt and "\nA. " not in cand_txt
+          and "screen element list above" in instr_c, kinds_a[-5:])
+    d1c, r1c = eng.run_q1(sc_, 0, c9, False)
+    kq1 = [s["kind"] for s in r1c[0]["branch_segments"]]
+    b_ids = [i for s in r1c[0]["branch_segments"] for i in s.get("ids", [])]
+    a_br = [i for s in rc_["record"]["branch_segments"] for i in s.get("ids", [])]   # A's branch part (log omits trunk)
+    ck.ok("Q1: A's ids (with the list) are a prefix of B's; no second cands segment",
+          kq1.count("a_cands") == 1 and "cands" not in kq1
+          and kq1[-8:] == ["image", "a_cands", "a_instr", "tail", "a_output", "b_turn", "b_instr", "tail"]
+          and b_ids[:len(a_br)] == a_br and len(a_br) > 0, kq1[-8:])
+    d2c, r2c = eng.run_q2(sc_, 0, c9, False, "click", None)
+    q2_cands = seg_text(st, r2c[0], "cands")
+    ck.ok("Q2 still shows the labeled list after A's turn", "\nA. " in q2_cands and
+          [s["kind"] for s in r2c[0]["branch_segments"]][-4:] == ["b_turn", "cands", "b_instr", "tail"])
+    eng.commit(sc_, 0, "click X")
+    ck.ok("commit clears the pending list", sc_.pending_a_cands is None)
+    eng.close_session(sc_.session_id)
+    ck.ok("a_cands on but no list sent -> A branch without a_cands",
+          "a_cands" not in [s.kind for s in build_a(st, sc_.trunk, 1, eng._image(img_path), a_format="long").segments])
+
+    # 8. infeasible_guard (2026-12-10): the Status line says a missing app / element is no reason -------------
+    sgd = eng.open_session(dict(meta, episode_dir="guard"),
+                           {"a_format": "long", "b_context": "after_a", "a_cands": True, "infeasible_guard": True})
+    rg = eng.run_a(sgd, 0, img_path, candidates=c9, keyboard_visible=False)
+    ig = seg_text(st, rg["record"], "a_instr")
+    d1g, r1g = eng.run_q1(sgd, 0, c9, False)
+    ck.ok("guard on: A text has the guard sentence (also in B's copy); off: not in the v2 / a_cands texts",
+          P.INFEASIBLE_GUARD_TEXT.strip() in ig and seg_text(st, r1g[0], "a_instr") == ig
+          and P.INFEASIBLE_GUARD_TEXT.strip() not in instr and P.INFEASIBLE_GUARD_TEXT.strip() not in instr_c, ig)
+    # 9. cascade operator (2026-12-10): after_a -> asked right after A's turn, A's branch is its prefix --------
+    opg = eng.run_operator(sgd, 0, img_path, "click")
+    ko = [s["kind"] for s in opg["record"]["branch_segments"]]
+    o_ids = [i for s in opg["record"]["branch_segments"] for i in s.get("ids", [])]
+    a_br_g = [i for s in rg["record"]["branch_segments"] for i in s.get("ids", [])]
+    ck.ok("operator after A's turn: one image, A's branch + output as prefix, then op_instr; parsed",
+          ko[-8:] == ["image", "a_cands", "a_instr", "tail", "a_output", "b_turn", "op_instr", "tail"]
+          and ko.count("image") == 1 and o_ids[:len(a_br_g)] == a_br_g and opg["parsed"]["ok"], (ko[-9:], opg["parsed"]))
+    eng.close_session(sgd.session_id)
+
+    # 10. v9 (2026-12-14): system note to A, argument question, scroll-direction question, content swipe names ----
+    from jev.ab.engine.segments import initial_trunk
+    sv = eng.open_session(dict(meta, episode_dir="v9"),
+                          {"a_format": "long", "b_context": "after_a", "a_cands": True, "infeasible_guard": True,
+                           "a_note": True, "swipe_names": "content"})
+    sys_v = st.decode(sv.trunk[0].ids)
+    ck.ok("content swipe names in the system text; finger text unchanged by default",
+          "show_below" in sys_v and "show_below" not in st.decode(initial_trunk(st, MARKOR_GOAL)[0].ids))
+    note = ["The previous action (show_below) did not change the screen."]
+    rv = eng.run_a(sv, 0, img_path, candidates=c9, keyboard_visible=False, note=note)
+    kv_ = [s["kind"] for s in rv["record"]["branch_segments"]]
+    nt = seg_text(st, rv["record"], "a_note")
+    iv = seg_text(st, rv["record"], "a_instr")
+    ck.ok("A branch: image, a_cands, a_instr, a_note, tail; note text after the instruction; rule sentence in a_instr",
+          kv_[-5:] == ["image", "a_cands", "a_instr", "a_note", "tail"] and nt.strip().startswith(P.NOTE_HEAD)
+          and note[0] in nt and P.A_NOTE_RULE_TEXT.strip() in iv, kv_[-6:])
+    d1v, r1v = eng.run_q1(sv, 0, c9, False)
+    kb = [s["kind"] for s in r1v[0]["branch_segments"]]
+    b_ids_v = [i for s in r1v[0]["branch_segments"] for i in s.get("ids", [])]
+    a_ids_v = [i for s in rv["record"]["branch_segments"] for i in s.get("ids", [])]
+    ck.ok("Q1 after a noted A: A's branch (with the note) is a prefix of B's; Q1 options use show_below / show_above",
+          b_ids_v[:len(a_ids_v)] == a_ids_v and kb.count("a_note") == 1
+          and "show_below" in seg_text(st, r1v[0], "b_instr"), kb[-9:])
+    dirs = [{"uid": "swipe_up", "body": P.SCROLL_DIR_TEXT["swipe_up"]},
+            {"uid": "swipe_left", "body": P.SCROLL_DIR_TEXT["swipe_left"]}]
+    dsc, rsc = eng.run_q2(sv, 0, dirs, False, "scroll", None)
+    ck.ok("scroll question: 2 labels, no none option, '### Scroll directions ###' list",
+          rsc[0]["b"]["labels"] == ["A", "B"] and rsc[0]["b"]["none_index"] is None and not dsc.none_offered
+          and seg_text(st, rsc[0], "cands").startswith("### Scroll directions ###\nA. show what is further down")
+          and 0 <= dsc.choice_index < 2, (rsc[0]["b"], seg_text(st, rsc[0], "cands")[:80]))
+    ar = eng.run_arg(sv, 0)
+    ka = [s["kind"] for s in ar["record"]["branch_segments"]]
+    arg_ids = [i for s in ar["record"]["branch_segments"] for i in s.get("ids", [])]
+    ck.ok("argument question: A's branch + output as prefix, one image, short decode, agent ARG",
+          arg_ids[:len(a_ids_v)] == a_ids_v and ka.count("image") == 1 and ar["record"]["agent"] == "ARG"
+          and ar["record"]["output_tokens"] <= 48 and "Argument is none" in seg_text(st, ar["record"], "op_instr"),
+          (ka[-9:], ar["record"]["output_tokens"]))
+    eng.commit(sv, 0, "show_below")
+    ck.ok("commit clears the pending note", sv.pending_a_note is None)
+    ck.ok("the note is not in the trunk", P.NOTE_HEAD not in st.decode([i for s in sv.trunk for i in s.ids]))
+    eng.close_session(sv.session_id)
+    try:
+        session_config(cfg, {"a_note": True})
+        ck.ok("a_note with the short A format refused", False)
+    except ValueError:
+        ck.ok("a_note with the short A format refused", True)
+
     write_json("../v8/engine_v8_cpu.json", {"checks": ck.summary(), "decisions": out})
     print(f"{len(ck.rows) - ck.n_fail}/{len(ck.rows)} checks passed")
     return 1 if ck.n_fail else 0

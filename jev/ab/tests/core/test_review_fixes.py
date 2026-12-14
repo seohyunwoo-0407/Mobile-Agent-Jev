@@ -71,7 +71,7 @@ def main():
                     ("tasks app", "tasks"), ("wallet: x", None), (":", None), ("settings:", "settings")):
     ck.check(A.resolve_app(raw) == want, f"resolve_app({raw!r})", A.resolve_app(raw))
   # --- prompts v3 lines, kept in v4 (field order changed)
-  ck.check(P.PROMPT_VERSION == "ab-prompts-v8", "PROMPT_VERSION v8")
+  ck.check(P.PROMPT_VERSION == "ab-prompts-v9", "PROMPT_VERSION v9")
   ai = P.a_instruction_text(2)
   ck.check("For any other action write exactly: none\n### Observation ###" in ai, "A instruction Argument line (v3/v4/v7)")
   ck.check("- Open an app only with open_app, never through the app drawer" in P.SYSTEM_TEXT

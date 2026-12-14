@@ -26,11 +26,16 @@ from jev.ab.engine.calllog import CALL_FORMAT, CallLog, now_iso
 from jev.ab.engine.config import EngineConfig, SessionConfig, session_config
 from jev.ab.engine.imageproc import EXPECTED_PADS_1080x2400, check_image_path, preprocess, preprocess_path
 from jev.ab.engine.segments import (Q1_LETTERS_LOWER, Q1_LETTERS_UPPER, Branch, Segment, SegTokenizer, a_turn_segments,
-                                    action_segment, build_a, build_b, build_op, initial_trunk, pending_segments,
+                                    action_segment, build_a, build_b, build_op, build_v, initial_trunk,
+                                    pending_segments,
                                     prompt_sha256, seg_len)
 from jev.ab.engine.session import Session, new_session_id
 
-Q2_ACTION_TYPES = ("click", "long_press", "type", "open_app")   # v8: open_app = the app question
+Q2_ACTION_TYPES = ("click", "long_press", "type", "open_app", "scroll", "subgoal")   # v8: open_app = the app question
+# v9: scroll = the scroll-direction question after B's none (options: the directions the screen can scroll)
+NO_NONE_Q2_TYPES = ("open_app", "scroll", "subgoal")
+V_QUESTIONS = tuple(P.V_QUESTIONS)     # v4 verification questions
+ARG_MAX_NEW_TOKENS = 48
 OP_ACTION_TYPES = ("click", "long_press", "type")
 OPTION_LISTS = ("all", "editable")
 WARMUP_A_MAX_NEW_TOKENS = 16
@@ -279,7 +284,7 @@ class AbEngine:
             raise EngineError("bad_request", str(exc)) from exc
         self._evict_sessions()
         sess = Session(session_id=new_session_id(), meta=dict(meta), config=sc,
-                       trunk=initial_trunk(self.st, goal, sc.b_context), label_ids=label_ids)
+                       trunk=initial_trunk(self.st, goal, sc.b_context, sc.swipe_names), label_ids=label_ids)
         self.sessions[sess.session_id] = sess
         self.log.session_event(sess.session_id, "open", meta=sess.meta, config=sc.to_dict(),
                                prompt_version=P.PROMPT_VERSION, backend=self.backend_name,
@@ -324,6 +329,9 @@ class AbEngine:
         sess.pending = None
         sess.pending_step = None
         sess.pending_image = None
+        sess.pending_a_cands = None
+        sess.pending_a_note = None
+        sess.pending_a_goals = None
         return kvs
 
     def _stage(self, sess: Session, step: int, delta_ids: list[int], source: str, call_id: str | None = None,
@@ -334,6 +342,9 @@ class AbEngine:
         sess.pending = pending
         sess.pending_step = step
         sess.pending_image = None      # run_a sets it after staging (v8)
+        sess.pending_a_cands = None
+        sess.pending_a_note = None
+        sess.pending_a_goals = None
         sess.last_used = time.time()
         th = time.perf_counter()
         kvs = self.backend.on_stage(sess, pending) if self.backend is not None else KVStats()
@@ -382,6 +393,9 @@ class AbEngine:
         sess.pending = None
         sess.pending_step = None
         sess.pending_image = None
+        sess.pending_a_cands = None
+        sess.pending_a_note = None
+        sess.pending_a_goals = None
         sess.last_used = time.time()
         th = time.perf_counter()
         kvs = self.backend.on_commit(sess, appended) if self.backend is not None else KVStats()
@@ -395,14 +409,71 @@ class AbEngine:
     # ------------------------------------------------------------------------------------------
     # branch builders (no model call)
     # ------------------------------------------------------------------------------------------
-    def build_a_branch(self, sess: Session, step: int, image_path) -> Branch:
+    def _a_cands_text(self, sess: Session, candidates, keyboard_visible) -> str | None:
+        """v8 a_cands: the bulleted screen-element text A sees, or None (option off or no list sent)."""
+        if not sess.config.a_cands or candidates is None:
+            return None
+        _uids, bodies = self._norm_candidates(candidates)
+        return P.cands_segment_text(bodies, bool(keyboard_visible))
+
+    @staticmethod
+    def _a_note_text(note) -> str | None:
+        """v9: the note segment text for A (a list of lines from the orchestrator), or None."""
+        if note is None:
+            return None
+        if isinstance(note, str):
+            note = [note]
+        if not isinstance(note, (list, tuple)) or not all(isinstance(x, str) for x in note):
+            raise EngineError("bad_request", "note must be a list of strings")
+        lines = [x for x in note if x.strip()]
+        return P.a_note_segment_text(lines) if lines else None
+
+    @staticmethod
+    def _a_goals_text(goals) -> str | None:
+        """v4: the sub-goal status block for A (a list of lines from the orchestrator), or None."""
+        if goals is None:
+            return None
+        if not isinstance(goals, (list, tuple)) or not all(isinstance(x, str) for x in goals):
+            raise EngineError("bad_request", "goals must be a list of strings")
+        lines = [x for x in goals if x.strip()]
+        return P.a_goals_segment_text(lines) if lines else None
+
+    def build_a_branch(self, sess: Session, step: int, image_path, candidates=None, keyboard_visible=False,
+                       note=None, goals=None) -> Branch:
         self._check_next_step(sess, step)
-        return build_a(self.st, sess.trunk, step, self._image(image_path), a_format=sess.config.a_format)
+        return build_a(self.st, sess.trunk, step, self._image(image_path), a_format=sess.config.a_format,
+                       a_cands=self._a_cands_text(sess, candidates, keyboard_visible),
+                       guard=sess.config.infeasible_guard, note_rule=sess.config.a_note,
+                       a_note=self._a_note_text(note), a_goals=self._a_goals_text(goals))
+
+    def build_v_branch(self, sess: Session, step: int, image_path, question: str, candidates=None,
+                       keyboard_visible=False, facts=None, **kw) -> Branch:
+        """v4 V branch on the prefix P of this step (same trunk, screen and screen-element text as A's branch)."""
+        if sess.last_committed_step + 1 != step:
+            raise EngineError("bad_step_order", f"V at step {step} but the next step is {sess.last_committed_step + 1}")
+        if question not in V_QUESTIONS:
+            raise EngineError("bad_request", f"question must be one of {V_QUESTIONS}")
+        if facts is not None and (not isinstance(facts, (list, tuple)) or not all(isinstance(x, str) for x in facts)):
+            raise EngineError("bad_request", "facts must be a list of strings")
+        a_cands = self._a_cands_text(sess, candidates, keyboard_visible)
+        try:
+            text = P.v_instruction_text(question, cands=a_cands is not None, facts=facts, **kw)
+        except (KeyError, IndexError, ValueError) as exc:
+            raise EngineError("bad_request", f"V question {question!r}: {exc}") from exc
+        return build_v(self.st, sess.trunk, step, self._image(image_path), text, self._v_ids(), a_cands=a_cands)
+
+    def _v_ids(self) -> list[int]:
+        if not hasattr(self, "_v_label_ids"):
+            self._v_label_ids = self.st.validate_letters(P.V_LETTERS)
+        return list(self._v_label_ids)
 
     def build_op_branch(self, sess: Session, step: int, image_path, action_type: str) -> Branch:
         self._check_pending(sess, step)
         if action_type not in OP_ACTION_TYPES:
             raise EngineError("bad_request", f"action_type must be one of {OP_ACTION_TYPES}")
+        ctx = self._b_context_kw(sess, step)
+        if ctx:      # v8 cascade: right after A's turn, on A's screen (image_path is the same screen)
+            return build_op(self.st, sess.trunk, sess.pending, step, ctx["image"], action_type, a_turn=ctx["a_turn"])
         return build_op(self.st, sess.trunk, sess.pending, step, self._image(image_path), action_type)
 
     def _q1_mode(self, sess: Session, n: int) -> str:
@@ -424,11 +495,13 @@ class AbEngine:
         try:
             if question == "Q1":
                 eff = "labeled" if labels is not None else self._q1_mode(sess, len(bodies))
+                if ctx and sess.pending_a_cands is not None and labels is None:
+                    eff = "none"      # v8 a_cands: the list already stands in A's part of B's context
                 letters = Q1_LETTERS_LOWER if eff == "labeled" else Q1_LETTERS_UPPER
                 cl = labels if labels is not None else (labels_for(len(bodies), "AZ26") if eff == "labeled" else None)
                 return build_b(self.st, sess.trunk, sess.pending, step, "Q1", bodies, keyboard_visible, labels=cl,
                                option_letters=list(letters), q1_mode=eff, q1_letters=letters, reverse_q1=reverse,
-                               meta={"q1_candidates_effective": eff}, **ctx)
+                               meta={"q1_candidates_effective": eff}, swipe_names=sess.config.swipe_names, **ctx)
             if question == "Q2":
                 if action_type not in Q2_ACTION_TYPES:
                     raise ValueError(f"action_type must be one of {Q2_ACTION_TYPES}")
@@ -451,7 +524,10 @@ class AbEngine:
             return {}
         delta = next(s for s in sess.pending if s.kind == "delta")
         img = sess.pending_image
-        return {"a_turn": a_turn_segments(self.st, step, img.n_pad, delta, sess.config.a_format), "image": img}
+        return {"a_turn": a_turn_segments(self.st, step, img.n_pad, delta, sess.config.a_format,
+                                          sess.pending_a_cands, sess.config.infeasible_guard,
+                                          note_rule=sess.config.a_note, a_note=sess.pending_a_note,
+                                          a_goals=sess.pending_a_goals), "image": img}
 
     # ------------------------------------------------------------------------------------------
     # call records
@@ -513,19 +589,32 @@ class AbEngine:
     # ------------------------------------------------------------------------------------------
     # A
     # ------------------------------------------------------------------------------------------
-    def run_a(self, sess: Session, step: int, image_path, extractor_version: str | None = None) -> dict:
+    def run_a(self, sess: Session, step: int, image_path, extractor_version: str | None = None,
+              candidates=None, keyboard_visible: bool = False, note=None, goals=None, purpose: str | None = None
+              ) -> dict:
+        """`goals` (v4 sub-goal tracking): status lines A sees after the note. `purpose` (v4): logged only
+        ('repair:<reason>' for a re-planning call on the same screen; it replaces the staged Update)."""
         t0 = time.perf_counter()
         self._check_next_step(sess, step)
         self._model_ready()
+        a_note = self._a_note_text(note)
+        a_goals = self._a_goals_text(goals)
         img = self._image(image_path)
-        return self._run_a_inputs(sess, step, img, t0, extractor_version=extractor_version)
+        return self._run_a_inputs(sess, step, img, t0, extractor_version=extractor_version,
+                                  a_cands=self._a_cands_text(sess, candidates, keyboard_visible), a_note=a_note,
+                                  a_goals=a_goals, purpose=purpose)
 
     def _run_a_inputs(self, sess: Session, step: int, img, t0: float, extractor_version=None,
-                      max_new_tokens: int | None = None) -> dict:
-        br = build_a(self.st, sess.trunk, step, img, a_format=sess.config.a_format)
+                      max_new_tokens: int | None = None, a_cands: str | None = None,
+                      a_note: str | None = None, a_goals: str | None = None, purpose: str | None = None) -> dict:
+        br = build_a(self.st, sess.trunk, step, img, a_format=sess.config.a_format, a_cands=a_cands,
+                     guard=sess.config.infeasible_guard, note_rule=sess.config.a_note, a_note=a_note,
+                     a_goals=a_goals)
         order = P.a_field_order(sess.config.a_format)
         rec = self._record(sess, br, agent="A", extractor_version=extractor_version)
         rec["image"] = self._image_log(img)
+        if purpose is not None:
+            rec["purpose"] = purpose
         if img.n_pad != EXPECTED_PADS_1080x2400:
             rec["warnings"].append(f"n_pad {img.n_pad} != {EXPECTED_PADS_1080x2400}")
         if max_new_tokens is None:
@@ -617,6 +706,11 @@ class AbEngine:
         self._finish(sess, rec)
         self._stage(sess, step, delta, "A", call_id=rec["call_id"])
         sess.pending_image = img
+        sess.pending_a_cands = a_cands
+        sess.pending_a_note = a_note
+        sess.pending_a_goals = a_goals
+        rec["a"]["note"] = a_note
+        rec["a"]["goals"] = a_goals
         return {"call_id": rec["call_id"], "text": text, "fields": final_fields, "output_tokens": len(gen),
                 "finish_reason": finish, "delta_tokens": len(delta), "record": rec, "extra_records": extra}
 
@@ -868,7 +962,7 @@ class AbEngine:
         alphabet = sess.config.alphabet
         rc = sess.config.reverse_check if reverse_check is None else bool(reverse_check)
         # v8: the app question (open_app without an Argument) never offers the none option
-        lay = self.q2_layout(sess, n, none=False if action_type == "open_app" else None)
+        lay = self.q2_layout(sess, n, none=False if action_type in NO_NONE_Q2_TYPES else None)
         none = lay["none"]
         base = dict(question="Q2", n_options=n, option_names=None, option_uids=uids, grouped=False, groups=[],
                     playoff=None, alphabet=alphabet, option_list=option_list, none_offered=none)
@@ -1052,6 +1146,73 @@ class AbEngine:
         self._finish(sess, rec)
         return {"call_id": rec["call_id"], "text": text,
                 "parsed": {k: parsed[k] for k in ("ok", "x_1000", "y_1000", "error")}, "record": rec}
+
+    def run_verify(self, sess: Session, step: int, image_path, question: str, candidates=None,
+                   keyboard_visible: bool = False, facts=None, params: dict | None = None,
+                   extractor_version: str | None = None, event: str | None = None) -> dict:
+        """v4 Feature 1: one V question (labels A, B, C) on the prefix P of this step (before or after A's call; never
+        sees the current A's output). With backend a_kv the KV of P is computed once per step and shared with A."""
+        from jev.ab.engine.readout import label_readout
+
+        t0 = time.perf_counter()
+        self._model_ready()
+        params = dict(params or {})
+        if not all(isinstance(v, str) for v in params.values()):
+            raise EngineError("bad_request", "params must map to strings")
+        br = self.build_v_branch(sess, step, image_path, question, candidates=candidates,
+                                 keyboard_visible=keyboard_visible, facts=facts, **params)
+        rec = self._record(sess, br, agent="V", question=question, extractor_version=extractor_version)
+        rec["image"] = self._image_log(br.image)
+        rec["preprocess_s"] = _r(time.perf_counter() - t0)
+        try:
+            out = self.backend.readout(sess, br)
+        except Exception as exc:  # noqa: BLE001
+            raise self._fail(sess, rec, exc, t0) from exc
+        r = label_readout(out.last_logits, br.label_ids, self.st)
+        choice = br.labels[r["choice_index"]]
+        rec.update({"prefill_s": _r(out.prefill_s), "decode_s": 0.0, "kv": out.kv.to_dict(),
+                    "v": {"question": question, "event": event, "version": P.V4_PROMPT_VERSION,
+                          "labels": list(br.labels), "probs": r["probs"], "choice": choice,
+                          "confidence": r["confidence"], "margin": r["margin"], "label_mass": r["label_mass"],
+                          "p_len": br.meta.get("p_len"), "facts": list(facts or []), "params": params,
+                          "v_text": next(x.text for x in br.segments if x.kind == "v_instr")}})
+        rec["total_s"] = _r(time.perf_counter() - t0)
+        self._finish(sess, rec)
+        return {"call_id": rec["call_id"], "choice": choice, "probs": r["probs"], "confidence": r["confidence"],
+                "p_len": br.meta.get("p_len"), "reused_tokens": out.kv.reused_tokens, "prefill_s": _r(out.prefill_s),
+                "record": rec}
+
+    def run_arg(self, sess: Session, step: int, extractor_version: str | None = None) -> dict:
+        """v9 (user, 2026-12-14): A's Next is a type action but its Argument is none: ask, right after A's turn (on
+        A's KV with backend a_kv), for only the text to type (greedy, <= ARG_MAX_NEW_TOKENS). Needs b_context
+        'after_a' and A's screen of this step. Returns the first non-empty line as 'argument' (None if empty)."""
+        t0 = time.perf_counter()
+        self._check_pending(sess, step)
+        self._model_ready()
+        ctx = self._b_context_kw(sess, step)
+        if not ctx:
+            raise EngineError("bad_request", "the argument question needs b_context 'after_a' after an A call")
+        br = build_op(self.st, sess.trunk, sess.pending, step, ctx["image"], "type", a_turn=ctx["a_turn"],
+                      instr_text=P.arg_instruction_text(step + 1))
+        rec = self._record(sess, br, agent="ARG", extractor_version=extractor_version)
+        rec["image"] = self._image_log(br.image)
+        rec["preprocess_s"] = _r(time.perf_counter() - t0)
+        try:
+            out = self.backend.generate(sess, br, ARG_MAX_NEW_TOKENS)
+        except Exception as exc:  # noqa: BLE001
+            raise self._fail(sess, rec, exc, t0) from exc
+        gen = list(out.ids)
+        eos = set(self.st.eos_ids)
+        finish = "stop" if (gen and gen[-1] in eos) or len(gen) < ARG_MAX_NEW_TOKENS else "length"
+        text = self.st.decode(gen, skip_special_tokens=True)
+        line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+        rec.update({"output_tokens": len(gen), "output_token_ids": gen, "output_text": text,
+                    "finish_reason": finish, "prefill_s": _r(out.prefill_s), "decode_s": _r(out.decode_s),
+                    "kv": out.kv.to_dict(), "op": {"kind": "argument", "line": line,
+                                                   "max_new_tokens": ARG_MAX_NEW_TOKENS}})
+        rec["total_s"] = _r(time.perf_counter() - t0)
+        self._finish(sess, rec)
+        return {"call_id": rec["call_id"], "text": text, "line": line or None, "record": rec}
 
     # ------------------------------------------------------------------------------------------
     # warm-up
