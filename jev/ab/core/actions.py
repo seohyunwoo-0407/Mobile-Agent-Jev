@@ -289,6 +289,28 @@ def swipe_path_v9(name: str, sc: ScreenCandidates) -> tuple:
   return _clip_path(path, wh), "v_region"
 
 
+def swipe_path_v5(name: str, sc: ScreenCandidates) -> tuple:
+  """v5 (user, 2026-12-14, "v5" section 3.1; v4 NotesMeetingAttendeeCount: sideways swipes on a list with no sideways
+  scroller): as swipe_path_v9, but a sideways swipe is made only on a sideways scroller, a slider, a web page or the
+  launcher; on any other screen it is refused ('no_scroll_region'), as v9 already does for vertical swipes."""
+  if name in ("swipe_left", "swipe_right"):
+    scroll = sc.scroll or {}
+    old = scroll.get("h_region")
+    if not scroll.get("h_scroll") and not (old and old.get("kind") == "slider") \
+        and not scroll.get("webview") and sc.top_package not in LAUNCHER_PACKAGES:
+      return None, "no_scroll_region"
+  return swipe_path_v9(name, sc)
+
+
+def swipe_possible(name: str, sc: ScreenCandidates, swipe_rule: str) -> bool:
+  """v5: whether the swipe `name` would be made on this screen under `swipe_rule` (v8 always makes it)."""
+  if swipe_rule == "v5":
+    return swipe_path_v5(name, sc)[0] is not None
+  if swipe_rule == "v9":
+    return swipe_path_v9(name, sc)[0] is not None
+  return True
+
+
 def bbox_iou(a, b) -> float:
   if a is None or b is None:
     return 0.0

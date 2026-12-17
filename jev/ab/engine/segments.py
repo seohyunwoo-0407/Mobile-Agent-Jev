@@ -282,6 +282,19 @@ def build_v(st: SegTokenizer, trunk: list[Segment], step: int, image: ImageInput
                   meta={"question": "V", "p_len": T + seg_len(p)})
 
 
+def build_r(st: SegTokenizer, trunk: list[Segment], step: int, image: ImageInputs, r_text: str,
+            a_cands: str | None = None) -> Branch:
+    """v5 recovery branch = trunk, image, [a_cands], r_instr, tail: the prefix P of A's branch then the recovery
+    instruction (the rejected A output is not in its input; it is quoted in r_text when useful). Kind 'A' so a
+    backend generates it like A on the kept P of the step."""
+    T = seg_len(trunk)
+    p = [image_segment(st, image.n_pad, step)] + _a_cands_segs(st, step, a_cands)
+    segs = list(trunk) + p + [text_segment(st, "r_instr", step, r_text), tail_segment(st, step)]
+    return Branch(kind="A", step=step, segments=segs, trunk_len=T, shared_len=T + seg_len(p), image=image,
+                  labels=None, label_ids=None, n_trunk_segments=len(trunk),
+                  meta={"question": None, "stage": "recovery", "p_len": T + seg_len(p)})
+
+
 def build_op(st: SegTokenizer, trunk: list[Segment], pending: list[Segment], step: int, image: ImageInputs | None,
              action_type: str, n_pad: int | None = None, a_turn: list[Segment] | None = None,
              instr_text: str | None = None) -> Branch:
@@ -361,6 +374,8 @@ def build_b(st: SegTokenizer, trunk: list[Segment], pending: list[Segment], step
             segs.append(text_segment(st, "cands", step, P.scroll_dirs_segment_text(labels, bodies)))
         elif action_type == "subgoal":      # v4 sub-goal tracking
             segs.append(text_segment(st, "cands", step, P.subgoals_segment_text(labels, bodies)))
+        elif action_type == "none_cause":   # v5 section 3.4
+            segs.append(text_segment(st, "cands", step, P.none_causes_segment_text(labels, bodies)))
         else:
             segs.append(text_segment(st, "cands", step,
                                      P.cands_segment_text(bodies, keyboard_visible, labels=labels, part=part)))

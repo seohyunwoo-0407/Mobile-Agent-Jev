@@ -61,11 +61,11 @@ STEP_KEYS = {'format', 'run', 'task', 'instance', 'attempt', 'episode_dir', 'ste
              'duration_s', 'timing', 'states', 'screen_used', 'screen', 'candidates', 'call_ids',
              'a', 'termination', 'q1', 'q2', 'argument_check', 'action', 'action_line',
              'argument_non_ascii', 'answers_so_far', 'commit', 'result', 'q2_none', 'outcome',
-             'policy', 'app_question', 'progress', 'v4'}
+             'policy', 'app_question', 'progress', 'v4', 'v5'}
 TIMING_KEYS = {'gap_s', 'extra_settle_s', 'state_before_s', 'reread_s', 'extract_s', 'stage_s',
                'plan_q1_s', 'plan_q2_s', 'a_s', 'q1_s', 'q2_s', 'app_s', 'op_s', 'execute_s', 'wait_s',
                'state_after_s', 'commit_s', 'record_s', 'a_retry_s', 'arg_s', 'scroll_s', 'shade_back_s',
-               'verify_s', 'repair_s', 'subgoal_s'}
+               'verify_s', 'repair_s', 'subgoal_s', 'recover_s', 'none_cause_s'}
 TREE_KEYS = {'format', 'run', 'task', 'instance', 'attempt', 'step', 'kind', 't_request',
              't_return', 'wait_to_stabilize', 'screenshot', 'pixels_shape', 'pixels_sha256',
              'n_windows', 'n_forest_nodes', 'forest', 'forest_pb_b64', 'ui_elements'}
@@ -461,7 +461,8 @@ def main():
                                   + [s['call_ids'].get('a_retry'), s['call_ids'].get('arg')]   # v9
                                   + s['call_ids'].get('scroll', [])
                                   + s['call_ids'].get('v', []) + s['call_ids'].get('repair', [])   # v4 features
-                                  + s['call_ids'].get('subgoal', []) + s['call_ids'].get('held_b', []))
+                                  + s['call_ids'].get('subgoal', []) + s['call_ids'].get('held_b', [])
+                                  + s['call_ids'].get('recover', []) + s['call_ids'].get('none_cause', []))   # v5
       if s is None or c['call_id'] not in ids or c['executed_action'] != s['action'] \
           or c['action_line'] != s['action_line'] or c['termination'] != s['termination']:
         ok_join = False
@@ -1047,6 +1048,161 @@ def main():
         str([(s['step'], (s.get('v4') or {}).get('stuck'), (s.get('termination') or {}).get('terminated_by'),
               [r.get('note') for r in a13 if r['step'] == s['step']]) for s in steps13]))
   generic('run13', paths13['runner'], steps13, calls13, fake13, 'content')
+
+  # ======================================================================= RUN 14 (v5: F1 v5, F2 reasoning, F3 off)
+  V5F = V9 + ('--swipe-rule', 'v5', '--swipe-names', 'finger_v5', '--verify-mode', 'enforce',
+              '--verify-events', 'completion,infeasible,pre_action', '--verify-accept', '0.9',
+              '--reasoning-policy', 'risk', '--max-replans-per-step', '1', '--subgoal-tracking', 'false',
+              '--verify-policy', 'v5', '--recovery-mode', 'reasoning', '--recovery-per-episode', '2',
+              '--stuck-recovery', 'off', '--exec-verify', 'true', '--input-fix', 'true', '--action-check', 'true',
+              '--scroll-memory', 'true', '--none-policy', 'classify',
+              '--slow-triggers', 'wrong_app,no_progress,none_plan')
+
+  def R_TEXT(next_, status='continue', argument='none'):
+    return ('### Recovery Analysis ###\nThe previous proposal does not fit.\n### Observation ###\nThe editor is open.\n'
+            f'### Status ###\n{status}\n### Next ###\n{next_}\n### Argument ###\n{argument}\n'
+            '### Plan ###\n1. Check the note.')
+
+  G_V5 = 'Clean up the note in Markor.'
+  scripts14 = {G_V5: {
+      'a': {0: T(next_='Open Markor.', argument='Markor'), 1: T(status='done', next_='none'),
+            2: T(next_='Click "Delete lines".'), 3: T(status='done', next_='none')},
+      'q1': {0: 'open_app', 2: 'click'},
+      'q2': {2: {'match': 'Delete lines'}},
+      'r': {1: R_TEXT('Click "View mode".'), 2: R_TEXT('Click "Delete lines".')},
+      'r_q1': {1: 'click', 2: 'click'},
+      'r_q2': {1: {'match': 'View mode'}, 2: {'match': 'Delete lines'}},
+      'v': {1: {'completion_v5': 'C'}, 2: {'pre_action': 'B'}, 3: {'completion_v5': 'B'}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_V5, 1.0, ['HOME'] + ['MARKOR_EDIT'] * 6,
+                                          success=lambda e: False)
+  env.actions.clear()
+  _, paths14, fake14, _ = run('run14', ['TasksDueNextWeek'], V5F, scripts14)
+  steps14 = read_jsonl(os.path.join(paths14['runner'], 'steps.jsonl'))
+  calls14 = read_jsonl(os.path.join(paths14['runner'], 'calls.jsonl'))
+  s14 = {s['step']: s for s in steps14}
+  r14 = [r for r in fake14.requests if r['kind'] == 'recover']
+  v14 = [r for r in fake14.requests if r['kind'] == 'verify']
+  a14 = [r for r in fake14.requests if r['kind'] == 'a']
+  print('[info] run14', [(s['step'], s.get('outcome'), (s.get('action') or {}).get('q1'), s.get('action_line'),
+                          (s.get('v5') or {}).get('completion'), (s.get('v5') or {}).get('pre_action'))
+                         for s in steps14])
+  check('v5 F3 off: no sub-goal question, no sub-goal V check, no goals in A\'s input',
+        not [r for r in fake14.requests if r['kind'] == 'b' and r.get('action_type') == 'subgoal']
+        and not [r for r in v14 if r['question'] == 'subgoal'] and not any(r.get('goals') for r in a14)
+        and all((s.get('v4') or {}).get('subgoal_q') is None for s in steps14),
+        str([(r['kind'], r.get('question'), r.get('action_type')) for r in fake14.requests]))
+  ex1 = (s14[1].get('v5') or {}).get('exec') or {}
+  c1 = (s14[1].get('v5') or {}).get('completion') or {}
+  check('v5 4.1 / 4.2: the open_app is checked at the next step (PASS: Markor in front); the request condition '
+        '"the app markor is used" passes and is sent to V with the v5 question',
+        ex1.get('check') == 'app' and ex1.get('status') == 'PASS'
+        and [x['status'] for x in c1.get('conditions') or []] == ['PASS']
+        and [r for r in v14 if r['step'] == 1][0]['question'] == 'completion_v5'
+        and any(x.startswith('PASS: the app markor is used') for x in [r for r in v14 if r['step'] == 1][0]
+                ['conditions']),
+        str((ex1, c1, [r for r in v14 if r['step'] == 1])))
+  check('v5 4.3 + F2 reasoning: V C on A\'s done -> rejected (completion_unclear); one recovery call on P (no A call) '
+        '-> its Update is staged and B reads it -> View mode clicked; the rejected done is not committed',
+        c1.get('accepted') is False and c1.get('reason') == 'completion_unclear' and c1.get('v_choice') == 'C'
+        and [(r['step'], r['mode'], r['reason']) for r in r14][:1] == [(1, 'reasoning', 'completion_unclear')]
+        and len([r for r in a14 if r['step'] == 1]) == 1 and s14[1]['a']['recovered'] == 'completion_unclear'
+        and s14[1]['termination'] is None and s14[1]['action']['executed'] is True
+        and 'View mode' in s14[1]['action_line'] and s14[1]['call_ids'].get('recover')
+        and s14[1]['v5']['recovery'][0]['parsed']['analysis'] == 'The previous proposal does not fit.',
+        str((c1, r14, s14[1].get('a'), s14[1].get('action_line'))))
+  pa2 = (s14[2].get('v5') or {}).get('pre_action') or {}
+  check('v5 4.4: a tap on "Delete lines" is held (V B); the recovery re-plans the same tap -> never executed '
+        '(invalid held; the action line says so)',
+        pa2.get('hold') is True and pa2.get('same') is True and pa2.get('result') == 'held_same'
+        and pa2.get('executed') is False and s14[2]['action']['executed'] is False
+        and s14[2]['action']['invalid_reason'] == 'held' and 'not executed' in s14[2]['action_line']
+        and [(r['step'], r['reason']) for r in r14][1:] == [(2, 'pre_action')]
+        and 'Delete lines' in (r14[1].get('rejected') or ''),
+        str((pa2, s14[2].get('action'), r14)))
+  t3 = s14[3].get('termination') or {}
+  check('v5 5.5: the episode budget (2 recovery calls) is used up -> A\'s rejected done at step 3 ends the episode '
+        'as unresolved (no third recovery call)',
+        t3.get('terminated_by') == 'A_done' and t3.get('unresolved') is True and t3.get('no_budget') is True
+        and (s14[3]['v5'].get('completion') or {}).get('reason') == 'completion' and len(r14) == 2
+        and len(steps14) == 4,
+        str((t3, s14[3].get('v5', {}).get('completion'), len(r14))))
+  check('v5: recovery calls are recorded with agent R (slot r) and timed (recover_s)',
+        len([c for c in calls14 if c['agent'] == 'R' and c['slot'] == 'r']) == 2
+        and all(s['timing']['recover_s'] is not None for s in steps14 if s['call_ids'].get('recover')),
+        str([(c['step'], c['agent'], c['slot']) for c in calls14]))
+  generic('run14', paths14['runner'], steps14, calls14, fake14, 'finger_v5')
+
+  # ======================================================================= RUN 15 (v5 harness: none cause, swipes, input)
+  G_V5H = 'Exercise the v5 harness.'
+  p_sw = [0.01] * 12
+  p_sw[5], p_sw[11] = 0.8, 0.1           # swipe_left, then wait
+  scripts15 = {G_V5H: {
+      'a': {0: T(next_='Click "Nowhere".'), 1: T(next_='Click "Nothing".'), 2: T(next_='Swipe left.'),
+            3: T(next_='Type the greeting.', argument='hello ### Observation ###'), 4: T(status='done')},
+      'q1': {0: 'click', 1: 'click', 2: {'probs': p_sw}, 3: 'type'},
+      'q2': {0: {'none': True, 'conf': 0.95}, 1: {'none': True, 'conf': 0.95}},
+      'none_cause': {0: {'index': 1}, 1: {'index': 3}},
+      'scroll': {0: {'index': 0}},
+      'r': {1: R_TEXT('Click "Bold".')},
+      'r_q1': {1: 'click'}, 'r_q2': {1: {'match': 'Bold'}}}}
+  tasks['TasksDueNextWeek'] = fw.FakeTask('TasksDueNextWeek', G_V5H, 1.0,
+                                          ['MARKOR_EDIT', 'MARKOR_EDIT', 'WIFI', 'WIFI', 'WIFI', 'WIFI'],
+                                          success=lambda e: True)
+  env.actions.clear()
+  _, paths15, fake15, _ = run('run15', ['TasksDueNextWeek'], V5F, scripts15)
+  steps15 = read_jsonl(os.path.join(paths15['runner'], 'steps.jsonl'))
+  calls15 = read_jsonl(os.path.join(paths15['runner'], 'calls.jsonl'))
+  s15 = {s['step']: s for s in steps15}
+  r15 = [r for r in fake15.requests if r['kind'] == 'recover']
+  print('[info] run15', [(s['step'], s.get('outcome'), (s.get('action') or {}).get('q1'), s.get('action_line'),
+                          (s.get('v5') or {}).get('none_cause'), (s.get('v5') or {}).get('input')) for s in steps15])
+  nc0 = (s15[0].get('q2') or {}).get('none_cause') or {}
+  check('v5 3.4: B\'s none (0.95) -> the cause question (action_type none_cause, no none option): off_screen -> '
+        'B picks a scroll direction -> swipe_up made',
+        nc0.get('cause') == 'off_screen' and nc0.get('route') == 'scroll'
+        and s15[0]['action']['q1'] == 'swipe_up' and s15[0]['action']['via'] == 'scroll_for_target'
+        and s15[0]['action']['executed'] is True
+        and [r.get('action_type') for r in fake15.requests if r['kind'] == 'b' and r['step'] == 0] ==
+        [None, 'click', 'none_cause', 'scroll'],
+        str((nc0, s15[0].get('action'))))
+  sm1 = (s15[1].get('v5') or {}).get('scroll') or {}
+  a15 = [r for r in fake15.requests if r['kind'] == 'a']
+  check('v5 3.3: the swipe did not move the list -> scroll memory marks swipe_up as at its end on this screen; '
+        'A\'s note says so',
+        sm1.get('mask') == {'swipe_up': 'scroll_end'}
+        and any('no longer move' in x for x in ([r for r in a15 if r['step'] == 1][0].get('note') or [])),
+        str((sm1, [r.get('note') for r in a15 if r['step'] == 1])))
+  nc1 = (s15[1].get('v5') or {}).get('none_cause') or {}
+  check('v5 3.4 + 5.2: none cause wrong_plan -> one recovery call (reason none_plan) -> B on its Update -> Bold',
+        nc1.get('cause') == 'wrong_plan' and nc1.get('route') == 'recovery'
+        and [(r['step'], r['reason']) for r in r15][:1] == [(1, 'none_plan')]
+        and s15[1]['action']['executed'] is True and 'Bold' in s15[1]['action_line'],
+        str((nc1, r15, s15[1].get('action_line'))))
+  # step 4: wait (2) and the refused type (3) made no progress -> the slow trigger no_progress replaces A with the
+  # recovery call (the episode's 2nd and last); its output is not scripted (does not parse) -> A runs as usual
+  check('v5 5.1: no progress over two steps -> recovery (no_progress) in place of A; unparsed output -> A is called; '
+        'episode budget 2 used',
+        [(r['step'], r['reason'], r['replaced_a']) for r in r15] == [(1, 'none_plan', False), (4, 'no_progress', True)]
+        and any(r['step'] == 4 for r in a15),
+        str(([(r['step'], r['reason'], r['replaced_a']) for r in r15], [r['step'] for r in a15],
+             (s15[4].get('v5') or {}).get('recovery'))))
+  q1_2 = s15[2].get('q1') or {}
+  check('v5 3.1 swipe rule v5: swipe_left on a screen without a sideways scroller is masked in Q1 -> wait',
+        q1_2.get('allowed', {}).get('swipe_left') == 'no_scroll_region'
+        and (q1_2.get('v5_mask') or {}).get('swipe_left') == 'no_scroll_region' and q1_2.get('choice') == 'wait',
+        str(q1_2))
+  in3 = (s15[3].get('v5') or {}).get('input') or {}
+  check('v5 3.5: the typed text is cut before the "### Observation ###" header; a type with no text field and no '
+        'keyboard is refused (not executed; A is told)',
+        (in3.get('sanitized') or {}).get('to') == 'hello' and in3.get('refused') == 'no_text_field'
+        and s15[3]['action']['executed'] is False and s15[3]['action']['invalid_reason'] == 'no_text_field'
+        and 'no text field' in s15[3]['action_line'],
+        str((in3, s15[3].get('action'), s15[3].get('action_line'))))
+  check('v5: the done at step 4 passes (no request conditions, V A) and ends the episode',
+        (s15[4].get('termination') or {}).get('terminated_by') == 'A_done'
+        and (s15[4]['v5'].get('completion') or {}).get('accepted') is True and len(steps15) == 5,
+        str([(s['step'], s.get('termination')) for s in steps15]))
+  generic('run15', paths15['runner'], steps15, calls15, fake15, 'finger_v5')
 
   # ==================================================================== adb guard
   check('no adb subprocess at all during the runs (fake adb log absent)',

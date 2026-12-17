@@ -97,7 +97,8 @@ def json_action_dict(rec: ActionRecord) -> dict | None:
 def build_action(q1: str, *, sc, argument: str | None, target=None, via: str = 'B',
                  tap_override: tuple[int, int] | None = None, prev: dict | None = None,
                  type_mode: str = 'auto', invalid_reason: str | None = None,
-                 next_text: str | None = None, swipe_rule: str = 'v8', type_fix: bool = False) -> ActionRecord:
+                 next_text: str | None = None, swipe_rule: str = 'v8', type_fix: bool = False,
+                 type_intent: str | None = None, retype_own_only: bool = False) -> ActionRecord:
   """The ActionRecord (not yet executed) for a decided action.
 
   q1            one of Q1_NAMES ('none' only with invalid_reason)
@@ -116,6 +117,12 @@ def build_action(q1: str, *, sc, argument: str | None, target=None, via: str = '
                 screen cannot make is refused with 'no_scroll_region' / 'cannot_scroll')
   type_fix      v9: a type text that is only a currency amount loses its sign; typing again into the (non-empty)
                 field the previous step typed into (a correction) clears the field first
+  type_intent   v5 (checks.type_intent): 'replace' | 'prepend' | 'append' | None. Only for a non-empty editable
+                target: replace clears the field first; prepend / append put the cursor at the start / end of the
+                field's text before typing (no tap at the field afterwards). None keeps the v9 behaviour.
+  swipe_rule 'v5': as 'v9', and a sideways swipe needs a sideways scroller (actions.swipe_path_v5).
+  retype_own_only  v5 (section 3.5): type_fix clears the field before typing again only when the field shows the
+                text the previous step typed (its own text), never the user's existing text.
   """
   screen_wh = tuple(sc.screen_wh)
   rec = ActionRecord(q1=q1, via=via, target_uid=None, target_ref=None, tap=None,
@@ -163,14 +170,31 @@ def build_action(q1: str, *, sc, argument: str | None, target=None, via: str = '
       # typing again into the field the previous step typed into is a correction: the field is cleared first
       # (the user's feedback: select all and retype), whatever the new text is
       retype = bool(same_field and target is not None and not target.empty_field)
+      if retype and retype_own_only:
+        from jev.ab.core.checks import text_shows  # pylint: disable=import-outside-toplevel
+        retype = bool(prev.get('argument')) and target.label_source == 'text' \
+            and text_shows(prev.get('argument'), target.label)
       if text != argument or retype:
         rec.type_fix = {'original': argument, 'text': text, 'clear': retype,
                         'clear_len': (len(target.label or '') + 4) if retype else 0,
                         'clear_tap': list(_xy(target.tap)) if retype else None}
         rec.argument = text
+    if type_intent in ('replace', 'prepend', 'append') and target is not None and target.editable \
+        and not target.empty_field:
+      fix = dict(rec.type_fix or {'original': argument, 'text': rec.argument, 'clear': False, 'clear_len': 0,
+                                  'clear_tap': None})
+      fix['intent'] = type_intent
+      if type_intent == 'replace':
+        fix.update({'clear': True, 'clear_len': len(target.label or '') + 4, 'clear_tap': list(_xy(target.tap))})
+      else:
+        fix['cursor'] = 'start' if type_intent == 'prepend' else 'end'
+        fix['cursor_tap'] = list(_xy(target.tap))
+      rec.type_fix = fix
+      rec.type_mode = f'{type_intent}'
+      rec.tap = None             # the cursor is placed first; the text goes in at the cursor (no second tap)
   elif q1.startswith('swipe_'):
-    if swipe_rule == 'v9':
-      path, rule = actions_lib.swipe_path_v9(q1, sc)
+    if swipe_rule in ('v9', 'v5'):
+      path, rule = (actions_lib.swipe_path_v5 if swipe_rule == 'v5' else actions_lib.swipe_path_v9)(q1, sc)
       if path is None:
         rec.invalid_reason = rule
         return rec
@@ -214,6 +238,13 @@ def execute(env, rec: ActionRecord) -> ActionRecord:
     return rec
   try:
     fix = rec.type_fix or {}
+    if fix.get('cursor'):
+      try:
+        place_cursor(env, fix.get('cursor_tap'), fix['cursor'])
+        fix['cursor_placed'] = True
+      except Exception as e:  # pylint: disable=broad-except
+        fix['cursor_placed'] = False
+        fix['cursor_error'] = f'{type(e).__name__}: {e}'[:500]
     if fix.get('clear'):
       try:
         clear_field(env, fix.get('clear_tap'), int(fix.get('clear_len') or 0))
@@ -253,6 +284,23 @@ def clear_field(env, tap, n: int) -> None:
     time.sleep(0.5)
   n = max(1, min(int(n), 200))
   adb_utils.issue_generic_request(['shell', 'input', 'keyevent', 'KEYCODE_MOVE_END'] + ['KEYCODE_DEL'] * n, ctl)
+  time.sleep(0.3)
+
+
+def place_cursor(env, tap, where: str) -> None:
+  """v5: tap the field, then move the cursor to the start ('start': up to the first line, line start) or the end
+  ('end': down to the last line, line end) of its text."""
+  from android_world.env import adb_utils  # pylint: disable=import-outside-toplevel
+
+  ctl = _controller(env)
+  if ctl is None:
+    raise RuntimeError('env has no controller for placing the cursor')
+  if tap is not None:
+    adb_utils.issue_generic_request(['shell', 'input', 'tap', str(int(tap[0])), str(int(tap[1]))], ctl)
+    time.sleep(0.5)
+  keys = (['KEYCODE_DPAD_UP'] * 60 + ['KEYCODE_MOVE_HOME'] if where == 'start'
+          else ['KEYCODE_DPAD_DOWN'] * 60 + ['KEYCODE_MOVE_END'])
+  adb_utils.issue_generic_request(['shell', 'input', 'keyevent'] + keys, ctl)
   time.sleep(0.3)
 
 

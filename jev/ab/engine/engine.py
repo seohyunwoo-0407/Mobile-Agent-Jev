@@ -25,15 +25,17 @@ from jev.ab.engine.backend_base import KVStats
 from jev.ab.engine.calllog import CALL_FORMAT, CallLog, now_iso
 from jev.ab.engine.config import EngineConfig, SessionConfig, session_config
 from jev.ab.engine.imageproc import EXPECTED_PADS_1080x2400, check_image_path, preprocess, preprocess_path
+from jev.ab.core.recovery import parse_recovery
 from jev.ab.engine.segments import (Q1_LETTERS_LOWER, Q1_LETTERS_UPPER, Branch, Segment, SegTokenizer, a_turn_segments,
-                                    action_segment, build_a, build_b, build_op, build_v, initial_trunk,
+                                    action_segment, build_a, build_b, build_op, build_r, build_v, initial_trunk,
                                     pending_segments,
                                     prompt_sha256, seg_len)
 from jev.ab.engine.session import Session, new_session_id
 
-Q2_ACTION_TYPES = ("click", "long_press", "type", "open_app", "scroll", "subgoal")   # v8: open_app = the app question
+Q2_ACTION_TYPES = ("click", "long_press", "type", "open_app", "scroll", "subgoal",
+                   "none_cause")   # v8: open_app = the app question; v5: none_cause (why Q2 chose none)
 # v9: scroll = the scroll-direction question after B's none (options: the directions the screen can scroll)
-NO_NONE_Q2_TYPES = ("open_app", "scroll", "subgoal")
+NO_NONE_Q2_TYPES = ("open_app", "scroll", "subgoal", "none_cause")
 V_QUESTIONS = tuple(P.V_QUESTIONS)     # v4 verification questions
 ARG_MAX_NEW_TOKENS = 48
 OP_ACTION_TYPES = ("click", "long_press", "type")
@@ -456,8 +458,16 @@ class AbEngine:
         if facts is not None and (not isinstance(facts, (list, tuple)) or not all(isinstance(x, str) for x in facts)):
             raise EngineError("bad_request", "facts must be a list of strings")
         a_cands = self._a_cands_text(sess, candidates, keyboard_visible)
+        conditions = kw.pop("conditions", None)
+        if conditions is not None and (not isinstance(conditions, (list, tuple))
+                                       or not all(isinstance(x, str) for x in conditions)):
+            raise EngineError("bad_request", "conditions must be a list of strings")
         try:
-            text = P.v_instruction_text(question, cands=a_cands is not None, facts=facts, **kw)
+            if question in P.V5_QUESTION_NAMES:     # v5: evidence sections (CPU facts, request conditions)
+                text = P.v5_instruction_text(question, cands=a_cands is not None, facts=facts,
+                                             conditions=conditions)
+            else:
+                text = P.v_instruction_text(question, cands=a_cands is not None, facts=facts, **kw)
         except (KeyError, IndexError, ValueError) as exc:
             raise EngineError("bad_request", f"V question {question!r}: {exc}") from exc
         return build_v(self.st, sess.trunk, step, self._image(image_path), text, self._v_ids(), a_cands=a_cands)
@@ -622,6 +632,14 @@ class AbEngine:
         t_ready = time.perf_counter()
         rec["preprocess_s"] = _r(t_ready - t0)
         keep_state = bool(self.cfg.a_status_completion and getattr(self.backend, "supports_branch_state", False))
+        # v5 prefix_mode 'shared': the step prefix P is built first (its own cost, p_build_s), A continues it
+        rec["p_build_s"] = 0.0
+        rec["p_len"] = br.meta.get("p_len")
+        if sess.config.prefix_mode == "shared" and hasattr(self.backend, "build_prefix"):
+            try:
+                rec["p_build_s"] = _r(self.backend.build_prefix(sess, br))
+            except Exception as exc:  # noqa: BLE001
+                raise self._fail(sess, rec, exc, t0) from exc
         try:
             if keep_state:
                 out = self.backend.generate(sess, br, max_new_tokens, keep_state=True)
@@ -1149,7 +1167,7 @@ class AbEngine:
 
     def run_verify(self, sess: Session, step: int, image_path, question: str, candidates=None,
                    keyboard_visible: bool = False, facts=None, params: dict | None = None,
-                   extractor_version: str | None = None, event: str | None = None) -> dict:
+                   extractor_version: str | None = None, event: str | None = None, conditions=None) -> dict:
         """v4 Feature 1: one V question (labels A, B, C) on the prefix P of this step (before or after A's call; never
         sees the current A's output). With backend a_kv the KV of P is computed once per step and shared with A."""
         from jev.ab.engine.readout import label_readout
@@ -1159,8 +1177,11 @@ class AbEngine:
         params = dict(params or {})
         if not all(isinstance(v, str) for v in params.values()):
             raise EngineError("bad_request", "params must map to strings")
+        kw = dict(params)
+        if conditions is not None:
+            kw["conditions"] = conditions
         br = self.build_v_branch(sess, step, image_path, question, candidates=candidates,
-                                 keyboard_visible=keyboard_visible, facts=facts, **params)
+                                 keyboard_visible=keyboard_visible, facts=facts, **kw)
         rec = self._record(sess, br, agent="V", question=question, extractor_version=extractor_version)
         rec["image"] = self._image_log(br.image)
         rec["preprocess_s"] = _r(time.perf_counter() - t0)
@@ -1171,16 +1192,21 @@ class AbEngine:
         r = label_readout(out.last_logits, br.label_ids, self.st)
         choice = br.labels[r["choice_index"]]
         rec.update({"prefill_s": _r(out.prefill_s), "decode_s": 0.0, "kv": out.kv.to_dict(),
-                    "v": {"question": question, "event": event, "version": P.V4_PROMPT_VERSION,
+                    "p_build_s": _r(getattr(out, "p_build_s", 0.0) or 0.0),
+                    "v": {"question": question, "event": event,
+                          "version": P.V5_PROMPT_VERSION if question in P.V5_QUESTION_NAMES else P.V4_PROMPT_VERSION,
                           "labels": list(br.labels), "probs": r["probs"], "choice": choice,
+                          "label_logits": r["label_logits"],
                           "confidence": r["confidence"], "margin": r["margin"], "label_mass": r["label_mass"],
                           "p_len": br.meta.get("p_len"), "facts": list(facts or []), "params": params,
+                          "conditions": list(conditions or []),
                           "v_text": next(x.text for x in br.segments if x.kind == "v_instr")}})
         rec["total_s"] = _r(time.perf_counter() - t0)
         self._finish(sess, rec)
         return {"call_id": rec["call_id"], "choice": choice, "probs": r["probs"], "confidence": r["confidence"],
+                "margin": r["margin"], "label_mass": r["label_mass"], "label_logits": r["label_logits"],
                 "p_len": br.meta.get("p_len"), "reused_tokens": out.kv.reused_tokens, "prefill_s": _r(out.prefill_s),
-                "record": rec}
+                "p_build_s": rec["p_build_s"], "record": rec}
 
     def run_arg(self, sess: Session, step: int, extractor_version: str | None = None) -> dict:
         """v9 (user, 2026-12-14): A's Next is a type action but its Argument is none: ask, right after A's turn (on
@@ -1213,6 +1239,84 @@ class AbEngine:
         rec["total_s"] = _r(time.perf_counter() - t0)
         self._finish(sess, rec)
         return {"call_id": rec["call_id"], "text": text, "line": line or None, "record": rec}
+
+    # ------------------------------------------------------------------------------------------
+    # v5 recovery (brief section 5): a separate call on the step prefix P
+    # ------------------------------------------------------------------------------------------
+    def run_recovery(self, sess: Session, step: int, image_path, mode: str, reason: str, candidates=None,
+                     keyboard_visible: bool = False, evidence=None, rejected: str | None = None, failed=None,
+                     plan: str | None = None, last_action: str | None = None, note=None,
+                     extractor_version: str | None = None) -> dict:
+        """v5 F2 slow path. Branch = trunk, screen, [screen elements] (the prefix P of A's branch), the recovery
+        instruction, tail; generated on P (backend a_kv: the KV of P is shared with A and V of the step). mode
+        'reasoning': '### Recovery Analysis ###' then the planner's five sections; mode 'manager': the S0 Manager's
+        Thought / Historical Operations / Plan (its first plan item is the action to do now). The analysis / thought
+        stays in this call record; the planner-format Update (re-encoded text) REPLACES the staged Update of the
+        step, so B reads it after A's usual instruction and it is what gets committed. Returns the parsed fields."""
+        t0 = time.perf_counter()
+        self._check_next_step(sess, step)
+        self._model_ready()
+        if mode not in ("reasoning", "manager"):
+            raise EngineError("bad_request", "mode must be 'reasoning' or 'manager'")
+        for name, v in (("evidence", evidence), ("failed", failed)):
+            if v is not None and (not isinstance(v, (list, tuple)) or not all(isinstance(x, str) for x in v)):
+                raise EngineError("bad_request", f"{name} must be a list of strings")
+        a_note = self._a_note_text(note)
+        img = self._image(image_path)
+        a_cands = self._a_cands_text(sess, candidates, keyboard_visible)
+        cands = a_cands is not None
+        if mode == "reasoning":
+            r_text = P.recovery_instruction_text(step + 1, reason, cands=cands, evidence=evidence, rejected=rejected,
+                                                 failed=failed)
+            max_new = int(getattr(self.cfg, "recovery_max_new_tokens", 0) or 320)
+        else:
+            r_text = P.manager_instruction_text(step + 1, reason, cands=cands, evidence=evidence, rejected=rejected,
+                                                failed=failed, plan=plan, last_action=last_action)
+            max_new = int(getattr(self.cfg, "manager_max_new_tokens", 0) or 384)
+        br = build_r(self.st, sess.trunk, step, img, r_text, a_cands=a_cands)
+        rec = self._record(sess, br, agent="R", stage=mode, extractor_version=extractor_version)
+        rec["image"] = self._image_log(img)
+        rec["preprocess_s"] = _r(time.perf_counter() - t0)
+        rec["p_build_s"] = 0.0
+        try:
+            if hasattr(self.backend, "build_prefix"):
+                rec["p_build_s"] = _r(self.backend.build_prefix(sess, br))
+            out = self.backend.generate(sess, br, max_new)
+        except Exception as exc:  # noqa: BLE001
+            raise self._fail(sess, rec, exc, t0) from exc
+        gen = list(out.ids)
+        eos = set(self.st.eos_ids)
+        finish = "stop" if (gen and gen[-1] in eos) or len(gen) < max_new else "length"
+        text = self.st.decode(gen, skip_special_tokens=True)
+        parsed = parse_recovery(text, mode)
+        staged = None
+        if parsed["ok"]:
+            staged = P.update_text_long(parsed["observation"], parsed["status"], parsed["next"],
+                                        parsed["argument"], parsed["plan"])
+        rec.update({"output_tokens": len(gen), "output_token_ids": gen, "output_text": text,
+                    "finish_reason": finish, "prefill_s": _r(out.prefill_s), "decode_s": _r(out.decode_s),
+                    "kv": out.kv.to_dict(),
+                    "r": {"mode": mode, "reason": reason, "evidence": list(evidence or []), "rejected": rejected,
+                          "note": a_note, "replaced_a": sess.pending_image is None,
+                          "failed": list(failed or []), "parsed": parsed, "staged_text": staged,
+                          "max_new_tokens": max_new, "p_len": br.meta.get("p_len"),
+                          "version": P.V5_PROMPT_VERSION,
+                          "r_text": next(x.text for x in br.segments if x.kind == "r_instr")}})
+        rec["total_s"] = _r(time.perf_counter() - t0)
+        self._finish(sess, rec)
+        n_staged = None
+        if staged is not None:
+            # the Update the planner would have written: A's screen, screen elements, note and goals (pending_*)
+            # stay as they were, so B reads A's usual instruction followed by this Update
+            keep = (sess.pending_image, sess.pending_a_cands, sess.pending_a_note, sess.pending_a_goals)
+            if keep[0] is None:          # no A call this step (the recovery replaces A): B reads A's usual
+                keep = (img, a_cands, a_note, None)   # instruction with this note, then this Update
+            ids = self.st.enc(staged)
+            self._stage(sess, step, ids, "R", call_id=rec["call_id"], delta_text=staged)
+            sess.pending_image, sess.pending_a_cands, sess.pending_a_note, sess.pending_a_goals = keep
+            n_staged = len(ids)
+        return {"call_id": rec["call_id"], "text": text, "parsed": parsed, "staged": staged is not None,
+                "staged_tokens": n_staged, "record": rec}
 
     # ------------------------------------------------------------------------------------------
     # warm-up

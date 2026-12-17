@@ -240,7 +240,8 @@ class AbRecorder:
             'plan_q1_s', 'plan_q2_s', 'a_s', 'q1_s', 'q2_s', 'app_s', 'op_s', 'execute_s', 'wait_s',
             'state_after_s', 'commit_s', 'record_s',
             'a_retry_s', 'arg_s', 'scroll_s', 'shade_back_s',    # v9
-            'verify_s', 'repair_s', 'subgoal_s')},                 # v4 (verification / re-planning / sub-goals)
+            'verify_s', 'repair_s', 'subgoal_s',                   # v4 (verification / re-planning / sub-goals)
+            'recover_s', 'none_cause_s')},                         # v5 (recovery call, B's none-cause question)
         'states': {'before': None, 'before_reread': None, 'after': None},
         'screen_used': None,
         'screen': None,
@@ -255,6 +256,7 @@ class AbRecorder:
         'policy': None,        # v5: replan policy record (agent._policy_begin and the step's path)
         'progress': None,      # v9: revisit detection (agent progress): note to A, blocked keys, stuck run
         'v4': None,            # v4 features (agent verify_mode / reasoning_policy / subgoal_tracking)
+        'v5': None,            # v5 (agent v5 options: execution / goal checks, recovery, input and scroll checks)
         'q2_none': False,      # v4: B's Q2 chose 'none of the elements above matches' (no device action)
         'outcome': None,       # v4: 'executed' | 'not_executed' | 'q2_none' | 'terminated'
         'action': None,
@@ -317,7 +319,7 @@ class AbRecorder:
     return entry
 
   def add_calls(self, st: dict, slot: str, records) -> None:
-    """slot: 'a' | 'q1' | 'q2' | 'op' (v4: 'v' | 'sg').  records: one CallRecord dict or a list of them."""
+    """slot: 'a' | 'q1' | 'q2' | 'op' (v4: 'v' | 'sg'; v5: 'r' | 'nc').  records: one CallRecord dict or a list."""
     if records is None:
       return
     if isinstance(records, dict):

@@ -32,6 +32,9 @@ from jev.ab.core import subgoals as subgoals_lib
 from jev.ab.core.prompts import PROMPT_VERSION
 from jev.ab.core.types import AFields, BDecision
 from jev.ab.orchestrator import execute as execute_lib
+from jev.ab.orchestrator.agent_v5 import V5Mixin
+
+V5_REFUSED = ('held', 'blocked_by_progress', 'no_text_field')   # v5: not executed by a check -> no progress
 
 REREAD_SLEEP_S = 1.0
 
@@ -100,7 +103,7 @@ def screen_signature(sc) -> str:
   return hashlib.sha1(blob.encode('utf-8')).hexdigest()[:16]
 
 
-class AbAgent(base_agent.EnvironmentInteractingAgent):
+class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
   """A->B loop agent.  `client` has the jev.ab.engine.client.EngineClient interface."""
 
   def __init__(self, env, client, recorder, *, name: str = 'ab_v2',
@@ -116,7 +119,11 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
                swipe_rule: str = 'v8', q2_scroll: bool = False, progress: bool = False, stuck_limit: int = 0,
                arg_reask: bool = False, no_infeasible_steps: int = 0, type_fix: bool = False,
                verify_mode: str = 'off', verify_events=(), verify_accept: float = 0.9,
-               reasoning_policy: str = 'off', max_replans_per_step: int = 1, subgoal_tracking: bool = False):
+               reasoning_policy: str = 'off', max_replans_per_step: int = 1, subgoal_tracking: bool = False,
+               action_check: bool = False, scroll_memory: bool = False, none_policy: str = 'v9',
+               input_fix: bool = False, verify_policy: str = 'v4', exec_verify: bool = False,
+               recovery_mode: str = 'retry', recovery_per_episode: int = 0, stuck_recovery: str = 'note',
+               slow_triggers=()):
     super().__init__(env, name=name, transition_pause=None)
     if type_mode not in ('auto', 'always_tap'):
       raise ValueError(f'type_mode must be auto or always_tap, got {type_mode!r}')
@@ -157,8 +164,8 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     # swipe_rule 'v9': swipes inside the scroll region only, never from the top edge; a vertical swipe the screen
     #   cannot make is not made (actions.swipe_path_v9); a swipe that still opened the notification shade is undone
     #   with Back and reported to A.
-    if swipe_rule not in ('v8', 'v9'):
-      raise ValueError(f'swipe_rule must be v8 or v9, got {swipe_rule!r}')
+    if swipe_rule not in ('v8', 'v9', 'v5'):
+      raise ValueError(f'swipe_rule must be v8, v9 or v5, got {swipe_rule!r}')
     self.swipe_rule = swipe_rule
     # q2_scroll: with the cascade, a kept none (B: the element is not on the screen) scrolls to find it (B picks the
     #   direction among those the screen can scroll) instead of asking the operator; no direction -> operator.
@@ -200,6 +207,11 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     self.reasoning_policy = reasoning_policy
     self.max_replans_per_step = int(max_replans_per_step) if reasoning_policy != 'off' else 0
     self.subgoal_tracking = bool(subgoal_tracking)
+    # v5 (user, 2026-12-14, brief "v5"): see agent_v5 (all off by default)
+    self._v5_init(action_check=action_check, scroll_memory=scroll_memory, none_policy=none_policy,
+                  input_fix=input_fix, verify_policy=verify_policy, exec_verify=exec_verify,
+                  recovery_mode=recovery_mode, recovery_per_episode=recovery_per_episode,
+                  stuck_recovery=stuck_recovery, slow_triggers=slow_triggers)
     # chrome_init(agent) replaces the upstream Chrome first-run handling (tests only).
     self._chrome_init = chrome_init
     self._sleep = sleep
@@ -230,6 +242,7 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     self._repair_keys = set()                          # v4: (reason, goal_id, screen) re-planned already
     self._prev_sc = None                               # v4: the previous step's screen (transition facts)
     self._prev_app_label = None                        # v4: the app a launcher tap meant to open
+    self._v5_reset()                                   # v5
 
   def close_session(self, reason: str = '') -> None:
     """Closes the open engine session; a failure is recorded, never raised."""
@@ -380,13 +393,20 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     v4 = self._v4_begin(st, s, sid, sc, payload, screen_png, sig)
     if v4 is not None and self.verify_mode == 'enforce' and v4['facts']:
       a_note = list(a_note) + list(v4['facts'])
+    # v5: execution check of the previous action, scroll memory, slow-path trigger (notes go to A)
+    v5 = self._v5_begin(st, s, goal, sc, sig)
+    a_note = list(a_note) + self._v5_note(v5)
     if self.progress and self.stuck_limit > 0 and self._cur_prog['stuck_run'] >= self.stuck_limit:
-      res = self._v4_stuck(st, s, sid, sc, payload, screen_png, goal, v4)
+      if self.stuck_recovery == 'note':
+        res = self._v4_stuck(st, s, sid, sc, payload, screen_png, goal, v4)
+      else:
+        res = self._v5_stuck(st, s, v5, v4)
       if res is None:
         return self._terminate_stuck(st, self._cur_prog)
       if isinstance(res, base_agent.AgentInteractionResult):
         return res
-      a_note = list(a_note) + [res]       # v4: the stuck repair note goes into this step's A call
+      if res:
+        a_note = list(a_note) + [res]     # v4: the stuck repair note goes into this step's A call
     goals = self._subgoals.status_lines() if self.subgoal_tracking else []
     prev = None
     if self.history:
@@ -432,14 +452,20 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
       self._queue.pop(0)
       self._skips += 1
     else:
-      # 4. A
+      # 4. A (v5: a slow-path trigger at the start of the step may add a retry note or replace A by a recovery call)
+      a_resp = None
+      if v5 is not None and v5.get('trigger'):
+        a_resp, extra_note = self._v5_replace_a(st, s, sid, sc, payload, screen_png, a_note, v5, v4)
+        if extra_note:
+          a_note = list(a_note) + [extra_note]
       t0 = time.perf_counter()
       a_kw = {'note': list(a_note)} if a_note else {}
       if goals:
         a_kw['goals'] = list(goals)
-      a_resp = self.client.a(sid, s, screen_png, extractor_version=candidates_lib.EXTRACTOR_VERSION,
-                             candidates=payload, keyboard_visible=sc.keyboard_visible, **a_kw)
-      tm['a_s'] = _r6(time.perf_counter() - t0)
+      if a_resp is None:
+        a_resp = self.client.a(sid, s, screen_png, extractor_version=candidates_lib.EXTRACTOR_VERSION,
+                               candidates=payload, keyboard_visible=sc.keyboard_visible, **a_kw)
+        tm['a_s'] = _r6(time.perf_counter() - t0)
       self.rec.add_calls(st, 'a', a_resp.get('record'))
       st['call_ids']['a'] = a_resp.get('call_id')
       # Integration: the engine may add a short Status-completion call (stage 'status_completion').
@@ -465,6 +491,8 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
                  'blank_lines': fields.blank_lines,
                  'status_missing': 'missing:status' in (fields.parse_errors or []),
                  'then_steps': list(fields.then_steps or [])}
+      if a_resp.get('replaced_by'):
+        st['a']['replaced_by'] = a_resp['replaced_by']     # v5: a recovery call stood in for A
       arg = fields.argument
       next_text = fields.next
       self._queue = [dict(d) for d in (fields.then_steps or [])]
@@ -508,7 +536,8 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
         if plan_b is not None:
           pol['shadow'] = self._compare(plan_b, None, fields)
         pol['queue_after'] = [dict(d) for d in self._queue]
-        end = self._v4_end(st, s, sid, sc, payload, screen_png, goal, fields, a_note, goals, v4)
+        end = (self._v5_end if self.verify_policy == 'v5' else self._v4_end)(
+            st, s, sid, sc, payload, screen_png, goal, fields, a_note, goals, v4)
         if end is None or end[0] == 'terminate':
           res = self._terminate(st, end[1] if end else fields, sc)
           if end is not None:
@@ -526,8 +555,22 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
       arg = b['argument']             # v8: the app B picked, if A left the Argument out
       if plan_b is not None:
         pol['shadow'] = self._compare(plan_b, b, fields)
+      self._v5_ab_mismatch(st, fields, b)
+      # v5: B's none cause 'wrong_plan' -> one recovery on the same screen, B again
+      npl = self._v5_none_plan(st, s, sid, sc, cands, payload, screen_png, goal, b, fields, a_note, goals, v4)
+      if npl is not None:
+        if npl[0] == 'terminate':
+          res = self._terminate(st, npl[1], sc)
+          st['termination'].update(dict(npl[2] or {}, after_none_plan=True))
+          return res
+        _, b, fields = npl
+        st['q1'], st['q2'], st['argument_check'] = b['q1'], b['q2'], b['argument_check']
+        st['app_question'] = b['app_question']
+        arg = b['argument']
+        next_text = fields.next
       # v4: a tap on a hard-to-undo target is checked first (V on P); held -> one re-planning A call, B again
-      pre = self._v4_pre_action(st, s, sid, sc, cands, payload, screen_png, b, fields, a_note, goals, v4)
+      pre = (self._v5_pre_action if self.verify_policy == 'v5' else self._v4_pre_action)(
+          st, s, sid, sc, cands, payload, screen_png, b, fields, a_note, goals, v4)
       if pre is not None:
         if pre[0] == 'terminate':
           res = self._terminate(st, pre[1], sc)
@@ -540,12 +583,15 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
         next_text = fields.next
       self._v4_subgoal_question(st, s, sid, sc, v4)
     choice, target, via, invalid = b['choice'], b['target'], b['via'], b['invalid']
+    # v5 input checks (sanitized text, no text field, extension field, where the text goes in a non-empty field)
+    arg, invalid, t_intent = self._v5_input(st, sc, goal, choice, arg, target, invalid, next_text)
 
     # 7. action, execution, wait
     rec = execute_lib.build_action(choice, sc=sc, argument=arg, target=target, via=via,
                                    tap_override=b['tap_override'], prev=prev,
                                    type_mode=self.type_mode, invalid_reason=invalid,
-                                   next_text=next_text, swipe_rule=self.swipe_rule, type_fix=self.type_fix)
+                                   next_text=next_text, swipe_rule=self.swipe_rule, type_fix=self.type_fix,
+                                   type_intent=t_intent, retype_own_only=self.input_fix)
     q2_none = rec.invalid_reason == 'q2_none'
     st['q2_none'] = q2_none
     st['outcome'] = ('q2_none' if q2_none else 'executed' if rec.json_action is not None
@@ -572,7 +618,7 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     if self.record_after_state:
       _, forest_after, _, dt = self._get_state(st, 'after', False)
       tm['state_after_s'] = _r6(dt)
-    if self.swipe_rule == 'v9' and rec.executed and rec.q1.startswith('swipe_'):
+    if self.swipe_rule in ('v9', 'v5') and rec.executed and rec.q1.startswith('swipe_'):
       if forest_after is None:
         _, forest_after, _, _ = self._get_state(st, 'after', False)
       if candidates_lib.scroll_regions(forest_after, screen_wh).get('shade_open'):
@@ -598,7 +644,8 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     if self.progress and self._cur_prog is not None:
       ident = progress_lib.element_ident(target, rec.tap if target is None else None)
       key = progress_lib.action_key(rec.q1, ident, rec.argument, rec.app_name)
-      refused = rec.invalid_reason if rec.invalid_reason in ('no_scroll_region', 'cannot_scroll') else None
+      refused = rec.invalid_reason if rec.invalid_reason in (
+          ('no_scroll_region', 'cannot_scroll') + (V5_REFUSED if self._v5_on() else ())) else None
       self._progress.add(s, self._cur_prog['ui_sig'], key, rec.q1, line, bool(rec.executed), refused=refused,
                          post_action=rec.post_action)
       self._cur_prog['key'] = key
@@ -612,6 +659,7 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
                          'target_bbox': _bbox_list(target), 'executed': rec.executed,
                          'action_line': line, 'argument': rec.argument, 'app_name': rec.app_name})
     self._v4_after(st, s, sc, rec, target, v4)
+    self._v5_after(st, s, sc, sig, rec, target, fields)
 
     # 10. B's actions never end the episode
     data = {'ab': {'step': s, 'q1': rec.q1, 'executed': rec.executed, 'action_line': line,
@@ -724,7 +772,10 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
       self.rec.add_calls(st, prefix + 'arg', ar.get('record'))
       st['call_ids'][prefix + 'arg'] = ar.get('call_id')
       new_arg = actions_lib.normalize_argument(ar.get('line'))
+      new_arg, why = self._v5_sanitize_arg_reask(new_arg)
       arg_q = {'call_id': ar.get('call_id'), 'text': ar.get('text'), 'argument': new_arg}
+      if why:
+        arg_q['sanitized'] = why
       if new_arg is not None:
         arg = new_arg
     allowed = actions_lib.q1_allowed(arg, n, fb_on or cascade_on)
@@ -740,6 +791,7 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
       rt = prog.get('repeated_type')
       if rt in progress_lib.NO_TARGET_TYPES and allowed.get(rt) is None:
         allowed[rt] = 'repeated'
+    v5_mask = self._v5_q1_allowed(allowed, sc, arg, prog)    # v5: impossible swipes, scroll memory, type checks
     if self.mask_q1:
       masked, choice_index, changed = actions_lib.apply_q1_mask(list(raw.probs), allowed)
       masked = [round(float(p), 6) for p in masked]
@@ -752,6 +804,8 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
           'confidence_raw': raw.confidence, 'confidence_masked': conf_masked}
     if arg_q is not None:
       q1['arg_reask'] = arg_q
+    if v5_mask:
+      q1['v5_mask'] = v5_mask
     # Review fix (logging only): A wrote an Argument although B chose an action that takes none
     # (spec 3.3: Argument is "none" unless type / open_app / answer). The post-hoc mask cannot
     # act on such steps; counted by summarize_ab.
@@ -771,6 +825,7 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     invalid = None
     q2 = None
     app_q = None
+    none_plan = False
     if self.app_q2 and choice == 'open_app' and arg is None:
       # v8: A wrote open_app without the app name: B picks it from the app list (no none option)
       app_payload = [{'uid': nm, 'body': ln} for nm, ln in zip(actions_lib.APP_NAMES, actions_lib.APP_LINES)]
@@ -871,8 +926,35 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
           elif (not masked_alt and cas['element_conf'] is not None
                 and cas['element_conf'] < self.cascade_threshold):
             op_reason = 'low_conf'
+        # v5 none_policy 'classify': why B chose none (one question), routed instead of the v9 rules below
+        nc = None
+        if self.none_policy == 'classify' and invalid == 'q2_none' and not forced_none \
+            and choice in execute_lib.TAP_TYPES + ('type',):
+          nc = self._v5_none_cause(st, s, sid, sc, prefix)
+          q2['none_cause'] = nc
+          cause = nc['cause']
+          if cause == 'on_screen':
+            op_reason = 'none_on_screen' if choice in execute_lib.TAP_TYPES else None
+            nc['route'] = 'operator' if op_reason else 'none'
+          elif cause == 'off_screen':
+            sq = self._scroll_for_target(st, s, sid, sc, prefix)
+            q2['scroll'] = sq
+            if sq['choice'] is not None:
+              choice, target, invalid, via, op_reason = sq['choice'], None, None, 'scroll_for_target', None
+              nc['route'] = 'scroll'
+            else:
+              op_reason = 'none_no_scroll' if choice in execute_lib.TAP_TYPES else None
+              nc['route'] = 'operator' if op_reason else 'none'
+          elif cause == 'other_name' and best_free is not None and 0 <= best_free < len(options):
+            target, invalid, op_reason = options[best_free], None, None
+            nc['route'] = 'reselect'
+            nc['reselected_uid'] = target.uid
+          else:
+            op_reason = None
+            none_plan = cause == 'wrong_plan'
+            nc['route'] = 'recovery' if none_plan else 'none'
         # v9 q2_scroll: the element is not on the screen -> scroll to find it (B picks the direction)
-        if self.q2_scroll and invalid == 'q2_none' and choice in execute_lib.TAP_TYPES + ('type',):
+        if nc is None and self.q2_scroll and invalid == 'q2_none' and choice in execute_lib.TAP_TYPES + ('type',):
           sq = self._scroll_for_target(st, s, sid, sc, prefix)
           q2['scroll'] = sq
           if sq['choice'] is not None:
@@ -901,13 +983,17 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
           target = cands[hit] if hit is not None else None
           fb['tap'] = list(tap_override)
           fb['target_uid'] = target.uid if target is not None else None
+          blocked_key = self._v5_check_tap(choice, target, tap_override, prog)   # v5 (3.2)
+          if blocked_key is not None:
+            invalid = 'blocked_by_progress'
+            fb['blocked'] = blocked_key
         else:
           invalid = 'fallback_unparseable'
           target = None
         q2['fallback'] = fb
     return {'q1': q1, 'q2': q2, 'argument_check': argument_check, 'choice': choice,
             'target': target, 'tap_override': tap_override, 'via': via, 'invalid': invalid,
-            'argument': arg, 'app_question': app_q}
+            'argument': arg, 'app_question': app_q, 'none_plan': none_plan}
 
   def _scroll_dirs(self, sc, blocked=()) -> list:
     """v9: the swipes (finger names) that scroll this screen: the vertical region's flags (web pages and the
@@ -972,13 +1058,16 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     return None
 
   def _can_repair(self, key) -> bool:
-    return self._repairs < self.max_replans_per_step and key not in self._repair_keys
+    return (self._repairs < self.max_replans_per_step and key not in self._repair_keys
+            and (self.recovery_per_episode <= 0 or self._recoveries < self.recovery_per_episode))
 
-  def _verify(self, st, s, sid, sc, payload, screen_png, question, event, facts=None, params=None) -> dict:
+  def _verify(self, st, s, sid, sc, payload, screen_png, question, event, facts=None, params=None,
+              conditions=None) -> dict:
     t0 = time.perf_counter()
+    kw = {'conditions': list(conditions)} if conditions is not None else {}
     resp = self.client.verify(sid, s, screen_png, question, candidates=payload, keyboard_visible=sc.keyboard_visible,
                               facts=list(facts or []), params=dict(params or {}),
-                              extractor_version=candidates_lib.EXTRACTOR_VERSION, event=event)
+                              extractor_version=candidates_lib.EXTRACTOR_VERSION, event=event, **kw)
     dt = time.perf_counter() - t0
     tm = st['timing']
     tm['verify_s'] = _r6((tm.get('verify_s') or 0.0) + dt)
@@ -989,6 +1078,10 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
           'p_len': resp.get('p_len'), 'reused_tokens': resp.get('reused_tokens'),
           'prefill_s': resp.get('prefill_s'), 's': _r6(dt), 'facts': list(facts or []),
           'params': dict(params or {})}
+    if conditions is not None or 'margin' in resp:     # v5: readout details and the request conditions
+      vr.update({'margin': resp.get('margin'), 'label_mass': resp.get('label_mass'),
+                 'label_logits': resp.get('label_logits'), 'p_build_s': resp.get('p_build_s'),
+                 'conditions': list(conditions or [])})
     st['v4']['verify'].append(vr)
     return vr
 
@@ -996,6 +1089,7 @@ class AbAgent(base_agent.EnvironmentInteractingAgent):
     """v4 Feature 2: one re-planning A call on the same screen (same prefix P; the note says what was found).
     Its Update replaces the rejected one (staged; the rejected one is never committed)."""
     self._repairs += 1
+    self._recoveries += 1
     self._repair_keys.add(key)
     note_text = prompts_lib.repair_note_text(reason, **kw)
     t0 = time.perf_counter()

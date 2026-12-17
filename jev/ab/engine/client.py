@@ -76,12 +76,29 @@ class EngineClient:
 
     def verify(self, sid: str, step: int, image_path: str, question: str, candidates: list[dict] | None = None,
                keyboard_visible: bool = False, facts: list | None = None, params: dict | None = None,
-               extractor_version: str | None = None, event: str | None = None) -> dict:
-        """v4: one V question (A/B/C) on the step's prefix P (trunk, screen, screen elements)."""
-        return self._request("POST", f"/v1/ab/sessions/{sid}/verify", {
-            "step": step, "image_path": image_path, "question": question, "candidates": candidates,
-            "keyboard_visible": keyboard_visible, "facts": list(facts or []), "params": dict(params or {}),
-            "extractor_version": extractor_version, "event": event})
+               extractor_version: str | None = None, event: str | None = None,
+               conditions: list | None = None) -> dict:
+        """v4: one V question (A/B/C) on the step's prefix P (trunk, screen, screen elements). v5: `conditions`
+        (request conditions with their CPU status) for the v5 questions."""
+        body = {"step": step, "image_path": image_path, "question": question, "candidates": candidates,
+                "keyboard_visible": keyboard_visible, "facts": list(facts or []), "params": dict(params or {}),
+                "extractor_version": extractor_version, "event": event}
+        if conditions is not None:
+            body["conditions"] = list(conditions)
+        return self._request("POST", f"/v1/ab/sessions/{sid}/verify", body)
+
+    def recover(self, sid: str, step: int, image_path: str, mode: str, reason: str,
+                candidates: list[dict] | None = None, keyboard_visible: bool = False, evidence: list | None = None,
+                rejected: str | None = None, failed: list | None = None, plan: str | None = None,
+                last_action: str | None = None, note: list | None = None,
+                extractor_version: str | None = None) -> dict:
+        """v5 F2: the recovery call on the step's prefix P; its planner-format Update replaces the staged one.
+        Without an A call of the step it stands in for A (`note`: the note B then sees after A's instruction)."""
+        return self._request("POST", f"/v1/ab/sessions/{sid}/recover", {
+            "step": step, "image_path": image_path, "mode": mode, "reason": reason, "candidates": candidates,
+            "keyboard_visible": keyboard_visible, "evidence": list(evidence or []), "rejected": rejected,
+            "failed": list(failed or []), "plan": plan, "last_action": last_action,
+            "note": list(note) if note else None, "extractor_version": extractor_version})
 
     def arg(self, sid: str, step: int, extractor_version: str | None = None) -> dict:
         """v9: the text to type, asked right after A's turn (A's Next is a type action without an Argument)."""

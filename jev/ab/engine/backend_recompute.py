@@ -174,6 +174,23 @@ class AKVBackend(RecomputeBackend):
         self._a[sess.session_id] = {"cache": cache, "ids": list(ids), "step": br.step, "built": "P"}
         return dt
 
+    @staticmethod
+    def _cap_at_p(sess, br, L: int) -> int:
+        """v5 prefix_mode 'shared': V and the recovery call branch from P exactly (the tokens after P that they share
+        with A's instruction are recomputed, a few tokens), so their result does not depend on whether A ran first
+        on this step (otherwise those tokens come from A's prefill: same ids and positions, other bf16 rounding)."""
+        cfg = getattr(sess, "config", None)
+        p_len = int(br.meta.get("p_len") or 0)
+        if getattr(cfg, "prefix_mode", "legacy") == "shared" and p_len > 0 \
+                and (br.kind == "V" or br.meta.get("stage") == "recovery"):
+            return min(L, p_len)
+        return L
+
+    def build_prefix(self, sess, br) -> float:
+        """v5 prefix_mode 'shared': build (or keep) the KV of the step prefix P of `br` before A's call. Seconds spent
+        (0.0 if the kept entry already covers P)."""
+        return self._build_p(sess, br)
+
     def _generate_on_prefix(self, br, ent, L, max_new_tokens: int, keep: bool = False) -> GenOut:
         import torch
 
@@ -229,7 +246,7 @@ class AKVBackend(RecomputeBackend):
         p_len = int(br.meta.get("p_len") or 0)
         ent = self._a.get(sess.session_id)
         if p_len > 0 and ent is not None and ent.get("step") == br.step:
-            L = _lcp(ent["ids"], br.ids)
+            L = self._cap_at_p(sess, br, _lcp(ent["ids"], br.ids))
             if L >= p_len and L < len(br.ids) and self.st.image_pad not in br.ids[L:] \
                     and self.st.vision_end not in br.ids[L:]:
                 return self._generate_on_prefix(br, ent, L, max_new_tokens, keep=True)
@@ -269,7 +286,7 @@ class AKVBackend(RecomputeBackend):
         ids = br.ids
         if ent is None or br.image is None:
             return super().readout(sess, br)
-        L = _lcp(ent["ids"], ids)
+        L = self._cap_at_p(sess, br, _lcp(ent["ids"], ids))
         if L == 0 or L >= len(ids) or self.st.image_pad in ids[L:] or self.st.vision_end in ids[L:]:
             return super().readout(sess, br)
         cache = ent["cache"]
@@ -290,8 +307,9 @@ class AKVBackend(RecomputeBackend):
             torch.cuda.synchronize()
             dt = time.perf_counter() - t0
             last = last.cpu()
-        return ReadoutOut(last_logits=last, prefill_s=dt + p_s,
-                          kv=KVStats(reused_tokens=0 if p_s else L, cache_len_before=before, cache_len_after=L,
+        # v5: the P build is reported apart (p_build_s); prefill_s is the V suffix only
+        return ReadoutOut(last_logits=last, prefill_s=dt, p_build_s=p_s,
+                          kv=KVStats(reused_tokens=L, cache_len_before=before, cache_len_after=L,
                                      saved_tokens=L if p_s else 0))
 
     def on_commit(self, sess, appended):

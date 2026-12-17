@@ -149,9 +149,32 @@ def create_app(engine):
         params = r.get("params", dict, required=False)
         ev = r.get("extractor_version", str, required=False)
         event = r.get("event", str, required=False)
+        conditions = r.get("conditions", list, required=False)   # v5 questions only
         return srv.call(lambda: engine.run_verify(engine.get_session(sid), step, image_path, q, candidates=cands,
                                                   keyboard_visible=bool(kb), facts=facts, params=params,
-                                                  extractor_version=ev, event=event))
+                                                  extractor_version=ev, event=event, conditions=conditions))
+
+    @app.post("/v1/ab/sessions/{sid}/recover")
+    def run_recover(sid: str, body: dict = Body(...)):
+        # v5 F2: the recovery call on the prefix P of the step (replaces the staged Update when it parses)
+        r = _Req(body)
+        step = r.get("step", int)
+        image_path = r.get("image_path", str)
+        mode = r.get("mode", str)
+        reason = r.get("reason", str)
+        cands = r.get("candidates", list, required=False)
+        kb = r.get("keyboard_visible", bool, required=False)
+        evidence = r.get("evidence", list, required=False)
+        rejected = r.get("rejected", str, required=False)
+        failed = r.get("failed", list, required=False)
+        plan = r.get("plan", str, required=False)
+        last_action = r.get("last_action", str, required=False)
+        note = r.get("note", list, required=False)
+        ev = r.get("extractor_version", str, required=False)
+        return srv.call(lambda: engine.run_recovery(engine.get_session(sid), step, image_path, mode, reason,
+                                                    candidates=cands, keyboard_visible=bool(kb), evidence=evidence,
+                                                    rejected=rejected, failed=failed, plan=plan,
+                                                    last_action=last_action, note=note, extractor_version=ev))
 
     @app.post("/v1/ab/sessions/{sid}/arg")
     def run_arg(sid: str, body: dict = Body(...)):

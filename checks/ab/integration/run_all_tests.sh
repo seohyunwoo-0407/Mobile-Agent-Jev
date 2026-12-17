@@ -26,6 +26,7 @@ quick() {
     run "s1_${t}_apy" $APY jev/ab/tests/s1/$t.py
   done
   run orch_unit_apy $APY jev/ab/tests/orchestrator/test_orchestrator_unit.py
+  run orch_v5_unit_apy $APY jev/ab/tests/orchestrator/test_agent_v5_unit.py
 }
 slow() {
   run core_test_tokens_mpy $MPY jev/ab/tests/core/test_tokens.py CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 &
@@ -35,6 +36,7 @@ slow() {
   run engine_review_cpu_mpy $MPY jev/ab/tests/engine/test_engine_review_cpu.py CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 &
   run engine_v4_cpu_mpy $MPY jev/ab/tests/engine/test_engine_v4_cpu.py CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 &
   run engine_v8_cpu_mpy $MPY jev/ab/tests/engine/test_engine_v8_cpu.py CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 &
+  run engine_v5_cpu_mpy $MPY jev/ab/tests/engine/test_engine_v5_cpu.py CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 &
   run orch_fake_world_apy $APY jev/ab/tests/orchestrator/test_orchestrator_fake_world.py &
   wait
   run engine_http_apy $APY jev/ab/tests/engine/test_engine_http.py &

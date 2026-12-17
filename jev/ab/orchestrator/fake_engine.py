@@ -21,6 +21,8 @@ Scripts are keyed by goal:
     'a_repair': {step: text}  (v4 features: A's re-planning call, purpose 'repair:<reason>')
     'v':       {step: {question: 'A'|'B'|'C' | {'probs': [3 floats]}}}  (v4 features: V; default A 0.95)
     'subgoal': {step: {'index': i}}   (v4 features: B's sub-goal question; default option 0)
+    'none_cause': {step: {'index': i}}  (v5: why B chose none; options in the order the agent sends)
+    'r':       {step: text}   (v5: the recovery call's output; B then looks up 'r_q1' / 'r_q2' first)
   }
   R = 'timeout' (raises TimeoutError, what urllib raises on a read timeout) or
       'http_500' / 'http_409' (FakeEngineClientError with that status).
@@ -133,6 +135,12 @@ class _Session:
     self.script_calls = {}    # (script key, step) -> calls so far (list-valued script entries)
 
 
+def sess_pending_none(fake, sid, step) -> bool:
+  """v5: whether a recovery call at `step` stands in for A (no A call / staged Update of the step yet)."""
+  sess = fake.sessions.get(sid)
+  return sess is None or sess.pending_step != step
+
+
 class FakeEngineClient:
   """In-process scripted engine with the EngineClient interface."""
 
@@ -161,6 +169,10 @@ class FakeEngineClient:
     sc = self.scripts.get(sess.meta.get('goal'), {})
     if key in ('q1', 'q2') and sess.pending_source == 'stage':
       v = sc.get('plan_' + key, {}).get(step)
+      if v is not None:
+        return v
+    if key in ('q1', 'q2') and sess.pending_source == 'R':     # v5: after a recovery call
+      v = sc.get('r_' + key, {}).get(step)
       if v is not None:
         return v
     v = sc.get(key, {}).get(step)
@@ -383,12 +395,13 @@ class FakeEngineClient:
 
     if question != 'Q2':
       raise FakeEngineClientError(400, 'bad_request', f'question {question!r}')
-    if action_type not in ('click', 'long_press', 'type', 'open_app', 'scroll', 'subgoal'):
+    if action_type not in ('click', 'long_press', 'type', 'open_app', 'scroll', 'subgoal', 'none_cause'):
       raise FakeEngineClientError(400, 'bad_request', f'action_type {action_type!r}')
     n = len(candidates)
     uids = [c['uid'] for c in candidates]
     # v8: the app question (action_type open_app) never offers the none option; v9: nor the scroll question
-    none = bool(sess.config.get('q2_none', True)) and action_type not in ('open_app', 'scroll', 'subgoal')
+    none = bool(sess.config.get('q2_none', True)) and action_type not in ('open_app', 'scroll', 'subgoal',
+                                                                           'none_cause')
     if n == 0:
       return {'decision': self._decision('Q2', 0, None, [], [], -1, [], alphabet, conf=0.0,
                                          conf_joint=0.0, option_list=option_list,
@@ -399,7 +412,8 @@ class FakeEngineClient:
                                          skipped='single_option', best=0), 'records': []}
     spec = (self._script(sess, 'app', step) if action_type == 'open_app' else
             self._script(sess, 'scroll', step) or {'index': 0} if action_type == 'scroll' else
-            self._script(sess, 'subgoal', step) or {'index': 0} if action_type == 'subgoal' else None) \
+            self._script(sess, 'subgoal', step) or {'index': 0} if action_type == 'subgoal' else
+            self._script(sess, 'none_cause', step) or {'index': 0} if action_type == 'none_cause' else None) \
         or self._script(sess, 'q2', step) or {'index': 0}
     if 'raise' in spec:
       _raise(spec['raise'])
@@ -532,10 +546,11 @@ class FakeEngineClient:
 
   def verify(self, sid: str, step: int, image_path: str, question: str, candidates: list | None = None,
              keyboard_visible: bool = False, facts: list | None = None, params: dict | None = None,
-             extractor_version: str | None = None, event: str | None = None) -> dict:
+             extractor_version: str | None = None, event: str | None = None,
+             conditions: list | None = None) -> dict:
     """v4 features: V (A/B/C readout on the step prefix P; the current A's turn is not in its input)."""
     self._req('verify', sid=sid, step=step, image_path=image_path, question=question, facts=list(facts or []),
-              params=dict(params or {}), event=event)
+              params=dict(params or {}), event=event, conditions=list(conditions or []))
     sess = self._sess(sid)
     if step != sess.last_committed + 1:
       raise FakeEngineClientError(409, 'bad_step_order', f'verify(step={step}) after commit {sess.last_committed}')
@@ -551,14 +566,60 @@ class FakeEngineClient:
     else:
       probs = [round(float(x), 6) for x in spec['probs']]
     choice = 'ABC'[max(range(3), key=lambda i: (probs[i], -i))]
-    v = {'question': question, 'event': event, 'version': P.V4_PROMPT_VERSION, 'labels': list('ABC'),
-         'probs': probs, 'choice': choice, 'confidence': max(probs), 'margin': _margin(probs), 'label_mass': 0.99,
-         'p_len': sess.trunk_tokens + 2600, 'facts': list(facts or []), 'params': dict(params or {})}
+    v = {'question': question, 'event': event,
+         'version': P.V5_PROMPT_VERSION if question in P.V5_QUESTION_NAMES else P.V4_PROMPT_VERSION,
+         'labels': list('ABC'), 'probs': probs, 'choice': choice, 'confidence': max(probs),
+         'margin': _margin(probs), 'label_mass': 0.99, 'label_logits': None,
+         'p_len': sess.trunk_tokens + 2600, 'facts': list(facts or []), 'params': dict(params or {}),
+         'conditions': list(conditions or [])}
     rec = self._record(sess, step, 'V', question='V', prompt_text_tokens=60, vision_tokens=2550,
                        image={'path': image_path, 'sha256': sha}, extractor_version=extractor_version)
     rec['v'] = v
     return {'call_id': rec['call_id'], 'choice': choice, 'probs': probs, 'confidence': max(probs),
-            'p_len': v['p_len'], 'reused_tokens': 0, 'prefill_s': rec['prefill_s'], 'record': rec}
+            'margin': v['margin'], 'label_mass': v['label_mass'], 'label_logits': None,
+            'p_len': v['p_len'], 'reused_tokens': 0, 'prefill_s': rec['prefill_s'], 'p_build_s': 0.0,
+            'record': rec}
+
+  def recover(self, sid: str, step: int, image_path: str, mode: str, reason: str, candidates: list | None = None,
+              keyboard_visible: bool = False, evidence: list | None = None, rejected: str | None = None,
+              failed: list | None = None, plan: str | None = None, last_action: str | None = None,
+              note: list | None = None, extractor_version: str | None = None) -> dict:
+    """v5 F2: the recovery call (script key 'r': text per step, or a list per call). Replaces the staged Update
+    when its output parses; B then looks up 'r_q1' / 'r_q2' first."""
+    self._req('recover', sid=sid, step=step, mode=mode, reason=reason, evidence=list(evidence or []),
+              rejected=rejected, failed=list(failed or []), note=list(note) if note else None,
+              replaced_a=sess_pending_none(self, sid, step))
+    sess = self._sess(sid)
+    if step != sess.last_committed + 1:
+      raise FakeEngineClientError(409, 'bad_step_order', f'recover(step={step}) after commit {sess.last_committed}')
+    if mode not in ('reasoning', 'manager'):
+      raise FakeEngineClientError(400, 'bad_request', f'mode {mode!r}')
+    sha = self._check_image(image_path)
+    text = self._script(sess, 'r', step) or ''
+    if isinstance(text, dict) and 'raise' in text:
+      _raise(text['raise'])
+    from jev.ab.core import prompts as P  # pylint: disable=import-outside-toplevel
+    from jev.ab.core.recovery import parse_recovery  # pylint: disable=import-outside-toplevel
+    parsed = parse_recovery(text, mode)
+    staged = None
+    if parsed['ok']:
+      staged = P.update_text_long(parsed['observation'], parsed['status'], parsed['next'], parsed['argument'],
+                                  parsed['plan'])
+    rec = self._record(sess, step, 'R', stage=mode, prompt_text_tokens=400, vision_tokens=2550,
+                       output_tokens=_ntok(text) + 1, output_text=text, finish_reason='stop',
+                       image={'path': image_path, 'sha256': sha}, extractor_version=extractor_version)
+    rec['r'] = {'mode': mode, 'reason': reason, 'evidence': list(evidence or []), 'rejected': rejected,
+                'failed': list(failed or []), 'parsed': parsed, 'staged_text': staged}
+    rec['p_build_s'] = 0.0
+    n = None
+    if staged is not None:
+      sess.pending_step = step
+      sess.pending_tokens = 5 + _ntok(staged)
+      sess.pending_source = 'R'
+      sess.staged_texts = getattr(sess, 'staged_texts', []) + [(step, staged)]
+      n = _ntok(staged)
+    return {'call_id': rec['call_id'], 'text': text, 'parsed': parsed, 'staged': staged is not None,
+            'staged_tokens': n, 'record': rec}
 
   def stage(self, sid: str, step: int, delta_text: str) -> dict:
     self._req('stage', sid=sid, step=step, delta_text=delta_text)
@@ -674,7 +735,7 @@ class FakeEngineHTTPServer:
       return f.health()
     if method == 'POST' and path == '/v1/ab/sessions':
       return f.open_session(body.get('meta') or {}, body.get('overrides'))
-    m = re.fullmatch(r'/v1/ab/sessions/([^/]+)(?:/(a|b|operator|commit|trunk|stage|arg|verify))?', path)
+    m = re.fullmatch(r'/v1/ab/sessions/([^/]+)(?:/(a|b|operator|commit|trunk|stage|arg|verify|recover))?', path)
     if not m:
       raise FakeEngineClientError(404, 'bad_request', f'no route {method} {path}')
     sid, what = m.group(1), m.group(2)
@@ -690,7 +751,13 @@ class FakeEngineHTTPServer:
       return f.verify(sid, body['step'], body['image_path'], body['question'], candidates=body.get('candidates'),
                       keyboard_visible=body.get('keyboard_visible', False), facts=body.get('facts'),
                       params=body.get('params'), extractor_version=body.get('extractor_version'),
-                      event=body.get('event'))
+                      event=body.get('event'), conditions=body.get('conditions'))
+    if method == 'POST' and what == 'recover':
+      return f.recover(sid, body['step'], body['image_path'], body['mode'], body['reason'],
+                       candidates=body.get('candidates'), keyboard_visible=body.get('keyboard_visible', False),
+                       evidence=body.get('evidence'), rejected=body.get('rejected'), failed=body.get('failed'),
+                       plan=body.get('plan'), last_action=body.get('last_action'), note=body.get('note'),
+                       extractor_version=body.get('extractor_version'))
     if method == 'POST' and what == 'arg':
       return f.arg(sid, body['step'], extractor_version=body.get('extractor_version'))
     if method == 'POST' and what == 'b':

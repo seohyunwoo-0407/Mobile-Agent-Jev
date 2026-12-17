@@ -56,8 +56,12 @@ def check_clean_environment() -> None:
 
 # Shared-server GPU rule (same values as scripts/start_server.sh): 0 and 1 belong to
 # other users, 6 reports "System is not in ready state" and runs about 4.4x slow.
-ALLOWED_GPUS = (2, 3, 4, 5, 7)
-GPU_BUSY_MIB = 100
+# JEV_ALLOWED_GPUS (same variable as scripts/ab_start_engine.sh) overrides the list, e.g. "6" when the user asks for
+# GPU 6 (user, 2026-12-15: v5 V3 on GPU 6).
+ALLOWED_GPUS = tuple(int(x) for x in os.environ.get("JEV_ALLOWED_GPUS", "2 3 4 5 7").split())
+# JEV_GPU_BUSY_MIB (same variable as scripts/ab_start_engine.sh) raises the limit to share a GPU with another engine
+# of ours (user, 2026-12-15: v5 V3 next to B2 on GPU 2).
+GPU_BUSY_MIB = int(os.environ.get("JEV_GPU_BUSY_MIB", "100"))
 
 
 def query_gpus() -> list[dict]:

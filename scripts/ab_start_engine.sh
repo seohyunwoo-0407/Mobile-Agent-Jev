@@ -26,7 +26,7 @@ set -euo pipefail
 J="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${JEV_MODEL_PYTHON:-/home/hyeonrae/yes/envs/qwen3-vl/bin/python}"
 ALLOWED_GPUS="${JEV_ALLOWED_GPUS:-2 3 4 5 7}"   # override on another machine, e.g. JEV_ALLOWED_GPUS="0 1"
-GPU_BUSY_MIB=100
+GPU_BUSY_MIB="${JEV_GPU_BUSY_MIB:-100}"   # raise to share a GPU with another engine of ours (user, 2026-12-15: V3 next to B2 on GPU 2)
 
 GPU="" PORT="" RUN_DIR="" BACKEND="recompute" ALPHABET="AZ26" Q1C="unlabeled" WARMUP="on" WAIT=900 FOREGROUND=0
 EXTRA=()

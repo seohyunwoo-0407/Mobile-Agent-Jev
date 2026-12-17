@@ -122,6 +122,14 @@ Q1_OPTION_TEXT_CONTENT = dict(Q1_OPTION_TEXT, **{
     "swipe_up": "show_below (scroll to see what is further down)",
     "swipe_down": "show_above (scroll to see what is further up)",
 })
+# v5 swipe_names 'finger_v5' (user, 2026-12-14, "v5" section 3.1): the v8 finger names again, with the finger / content
+# directions spelled out; the swipe is made inside the scroll region (swipe rule v9), so it never opens the panel.
+Q1_OPTION_TEXT_FINGER_V5 = {
+    "swipe_up": "swipe_up (finger moves up: the list moves up and shows what is further down)",
+    "swipe_down": "swipe_down (finger moves down: the list moves down and shows what is further up)",
+    "swipe_left": "swipe_left (finger moves left on a sideways row: shows what is further right)",
+    "swipe_right": "swipe_right (finger moves right on a sideways row: shows what is further left)",
+}
 
 ARG_MAX_CHARS = 120
 
@@ -161,6 +169,15 @@ _SWIPE_TIP_FINGER = ("- To see more content, swipe. If swiping the same way no l
 _SWIPE_TIP_CONTENT = ("- To see more content, use show_below or show_above. If that no longer changes the screen, the "
                       "end is reached; try something else. Horizontal rows of tags may need swipe_left or "
                       "swipe_right.\n")
+_SWIPE_FINGER_V5_TEXT = (
+    "- swipe_up, swipe_down, swipe_left, swipe_right: the direction the FINGER moves; the content moves with the "
+    "finger. To scroll a list or page down (see what is further down) use swipe_up; to scroll it up (see what is "
+    "further up) use swipe_down. swipe_left shows what is further right and swipe_right shows what is further left; "
+    "use them only on a row that scrolls sideways (tabs, chips, a carousel) or on a slider, never to scroll a "
+    "vertical list.\n")
+_SWIPE_TIP_FINGER_V5 = ("- To see more content further down a list, use swipe_up. If swiping the same way no longer "
+                        "changes the screen, the end is reached; try something else. Horizontal rows of tags may "
+                        "need swipe_left or swipe_right.\n")
 
 
 def system_text(b_context: str = "trunk", swipe_names: str = "finger") -> str:
@@ -172,8 +189,11 @@ def system_text(b_context: str = "trunk", swipe_names: str = "finger") -> str:
       raise AssertionError("executor sentence not found in SYSTEM_TEXT")
   else:
     raise ValueError(f"unknown b_context {b_context!r}")
-  if swipe_names == "content":
-    for a, b in ((_SWIPE_FINGER_TEXT, _SWIPE_CONTENT_TEXT), (_SWIPE_TIP_FINGER, _SWIPE_TIP_CONTENT)):
+  if swipe_names in ("content", "finger_v5"):
+    pairs = (((_SWIPE_FINGER_TEXT, _SWIPE_CONTENT_TEXT), (_SWIPE_TIP_FINGER, _SWIPE_TIP_CONTENT))
+             if swipe_names == "content" else
+             ((_SWIPE_FINGER_TEXT, _SWIPE_FINGER_V5_TEXT), (_SWIPE_TIP_FINGER, _SWIPE_TIP_FINGER_V5)))
+    for a, b in pairs:
       if a not in out:
         raise AssertionError("swipe text not found in SYSTEM_TEXT")
       out = out.replace(a, b)
@@ -378,7 +398,8 @@ def q1_instruction_text(k: int, letters: str = "ABCDEFGHIJKL", screen: bool = Fa
                         swipe_names: str = "finger") -> str:
   if len(letters) < len(Q1_NAMES):
     raise ValueError("need 12 letters")
-  table = Q1_OPTION_TEXT_CONTENT if swipe_names == "content" else Q1_OPTION_TEXT
+  table = (Q1_OPTION_TEXT_CONTENT if swipe_names == "content" else
+           Q1_OPTION_TEXT_FINGER_V5 if swipe_names == "finger_v5" else Q1_OPTION_TEXT)
   opts = "\n".join(f"{letters[i]}. {table.get(n, n)}" for i, n in enumerate(Q1_NAMES))
   scr = SCREEN_SENTENCE if screen else ""
   return ("### Your turn: executor ###\n"
@@ -406,6 +427,24 @@ def scroll_dirs_segment_text(labels: list, bodies: list) -> str:
   if len(labels) < len(bodies):
     raise ValueError(f"{len(bodies)} directions but {len(labels)} labels")
   return ("### Scroll directions ###\n" + "\n".join(f"{l}. {escape_specials(b)}" for l, b in zip(labels, bodies))
+          + "\n\n")
+
+
+# v5 (user, 2026-12-14, "v5" section 3.4): why B's Q2 chose none. Asked once, right after A's turn (on A's KV, like
+# the scroll-direction question); the orchestrator sends these four options in this order (labels A-D).
+NONE_CAUSES = ("on_screen", "off_screen", "other_name", "wrong_plan")
+NONE_CAUSE_TEXT = {
+    "on_screen": "the target is visible on the screen image but is missing from the element list",
+    "off_screen": "the target is not on the screen now; scrolling would bring it into view",
+    "other_name": "the target is in the element list under a different name",
+    "wrong_plan": "the Next line itself does not fit this screen (wrong screen, or the target does not exist here)",
+}
+
+
+def none_causes_segment_text(labels: list, bodies: list) -> str:
+  if len(labels) < len(bodies):
+    raise ValueError(f"{len(bodies)} reasons but {len(labels)} labels")
+  return ("### Possible reasons ###\n" + "\n".join(f"{l}. {escape_specials(b)}" for l, b in zip(labels, bodies))
           + "\n\n")
 
 
@@ -445,6 +484,9 @@ def q2_instruction_text(k: int, action_type: str, argument: Optional[str] = None
             "scrolled to find it?")
   elif action_type == "subgoal":     # v4 sub-goal tracking
     body = f"Which sub-goal of the plan above does the Next line of Update {k} work on?"
+  elif action_type == "none_cause":  # v5 section 3.4
+    body = (f"No listed screen element was chosen for the Next line of Update {k}. Which of the reasons above "
+            "is it?")
   else:
     raise ValueError(f"Q2 is only asked for click, long_press, type, open_app; got {action_type!r}")
   if screen:
@@ -611,3 +653,196 @@ def subgoals_segment_text(labels: list, bodies: list) -> str:
 def a_goals_segment_text(lines) -> str:
   body = "\n".join(escape_specials(" ".join(str(x).split())) for x in lines if str(x).strip())
   return f"\n\n{GOALS_HEAD}\n{body}"
+
+
+# ================================================================== v5 (user, 2026-12-14, brief "v5" sections 4-5)
+# Evidence-based completion check (4.3) and the recovery calls (5.3 reasoning, 5.4 the S0 Manager's way). Used only
+# with the v5 options (verify policy v5, recovery mode reasoning / manager); every text above is unchanged.
+V5_PROMPT_VERSION = "ab-v5-prompts-1"
+
+_V5_HEAD = ("### Your turn: verifier ###\n"
+            "You are an independent task completion verifier. The image above is the current screen")
+_V5_HEAD_END = (". The executed actions are the Action lines above; the Updates above were written by the planner "
+                "and may be wrong.\n")
+V5_EVIDENCE_HEAD = "Facts checked by the system:"
+V5_CONDITIONS_HEAD = "Conditions taken from the request, as checked by the system (PASS / FAIL / UNKNOWN):"
+
+V5_QUESTIONS = {
+    "completion_v5": (
+        "Evaluate whether the ORIGINAL user request has actually been satisfied. Use the observable evidence from "
+        "the current screen, the screen elements, the executed actions, and the facts checked by the system.\n"
+        "A performed action is not sufficient evidence that its intended effect occurred. A changed screen is not "
+        "sufficient evidence that the correct state was reached.\n"
+        "Check all requested conditions, including:\n"
+        "- the correct application and target object,\n"
+        "- the exact requested content or value,\n"
+        "- the required location or ordering,\n"
+        "- any requested state that must remain unchanged.\n"
+        "Do not assume that a missing or invisible condition has been satisfied.\n"
+        "A. All required conditions are supported by sufficient evidence.\n"
+        "B. At least one required condition is contradicted by observable evidence.\n"
+        "C. The available evidence is insufficient to establish completion."),
+    "completion_answer_v5": (
+        "The request asks for information. Evaluate whether everything the answer needs has actually been seen on "
+        "the screens of this task (the right app, the right item, every value the answer is built from). A value "
+        "that was not seen cannot be assumed.\n"
+        "A. Everything the answer needs has been seen.\n"
+        "B. The screens contradict the needed information, or the wrong item was looked at.\n"
+        "C. Some of the needed information has not been seen."),
+}
+V5_QUESTION_NAMES = tuple(V5_QUESTIONS)
+V_QUESTIONS.update(V5_QUESTIONS)
+
+
+def v5_instruction_text(question: str, cands: bool = False, facts=None, conditions=None) -> str:
+  """v5 verifier text: head, the CPU facts, the request conditions with their status, the question."""
+  if question not in V5_QUESTIONS:
+    raise ValueError(f"unknown v5 V question {question!r}")
+  out = _V5_HEAD + (_V_HEAD_CANDS if cands else "") + _V5_HEAD_END
+  fl = [escape_specials(" ".join(str(x).split())) for x in (facts or []) if str(x).strip()]
+  if fl:
+    out += V5_EVIDENCE_HEAD + "\n" + "\n".join(f"- {x}" for x in fl) + "\n"
+  cl = [escape_specials(" ".join(str(x).split())) for x in (conditions or []) if str(x).strip()]
+  if cl:
+    out += V5_CONDITIONS_HEAD + "\n" + "\n".join(f"- {x}" for x in cl) + "\n"
+  return out + V5_QUESTIONS[question] + "\n" + V_TAIL_TEXT
+
+
+# Recovery (5.3): a separate call on the step prefix P (trunk, screen, screen elements), never after the planner's
+# rejected output. Its output starts with a Recovery Analysis (kept in the call record only); the five planner
+# sections after it become the step's Update (staged, read by B, committed after the action).
+RECOVERY_ANALYSIS_HEAD = "### Recovery Analysis ###"
+RECOVERY_REASON_TEXT = {
+    "goal_mismatch": "The planner said the request is done, but the system found a requested condition that is not met.",
+    "completion": "The planner said the request is done, but the verifier found a requested condition contradicted.",
+    "completion_unclear": "The planner said the request is done, but the evidence does not establish completion.",
+    "infeasible": "The planner gave up, but the verifier found no evidence that the request is impossible.",
+    "pre_action": "The planner's next action acts on a hard-to-undo target that may not match the request; it was held.",
+    "wrong_app": "The previous action brought the wrong app to the front.",
+    "no_progress": "The last actions made no progress on the screen.",
+    "none_plan": "The executor found that the planned action does not fit the current screen.",
+    "stuck": "The last actions made no progress on the screen.",
+}
+
+
+def _lines_block(head: str, lines) -> str:
+  ls = [escape_specials(" ".join(str(x).split()))[:300] for x in (lines or []) if str(x).strip()]
+  return (head + "\n" + "\n".join(f"- {x}" for x in ls) + "\n") if ls else ""
+
+
+def recovery_instruction_text(k: int, reason: str, cands: bool = False, evidence=None, rejected=None,
+                              failed=None) -> str:
+  """v5 recovery mode 'reasoning' (brief section 5.3). `rejected`: the planner's rejected proposal (a line), `failed`:
+  actions that already failed in this state, `evidence`: CPU facts / condition checks / the verifier's finding."""
+  why = RECOVERY_REASON_TEXT.get(reason, reason)
+  return (
+      "### Your turn: recovery ###\n"
+      "You are responsible for recovering a mobile GUI task after an unreliable or unsuccessful decision. "
+      "The image above is the current screen"
+      + (", and the screen element list above names the elements on it" if cands else "") + ".\n"
+      f"Problem: {escape_specials(why)}\n"
+      + _lines_block("Evidence checked by the system:", evidence)
+      + _lines_block("The previous proposal (it may be wrong):", [rejected] if rejected else [])
+      + _lines_block("Actions that already failed in this state (do not repeat them):", failed)
+      + "Reconsider the original user request using the current screen and the observed execution evidence. "
+      "The previous proposal may be wrong. Do not assume that its interpretation of the screen or task is correct.\n"
+      "Determine: 1. what the user actually wants; 2. which required conditions are already satisfied; 3. which "
+      "condition is still missing or incorrect; 4. why the previous approach failed or was rejected; 5. which "
+      "alternative action can make progress.\n"
+      "Avoid repeating an action that has already failed in the same UI state. Prefer a different valid route when "
+      "the previous route is ineffective. Do not declare completion without sufficient evidence.\n"
+      f"Write Update {k} in exactly this format, sections in this order, no blank lines:\n"
+      f"{RECOVERY_ANALYSIS_HEAD}\n"
+      "A concise explanation of the observed problem and the corrective strategy.\n"
+      "### Observation ###\n"
+      "The current state supported by evidence.\n"
+      "### Status ###\n"
+      "continue, done or infeasible.\n"
+      "### Next ###\n"
+      + (A_CANDS_NEXT_TEXT if cands else "One sentence: the single action to do now, naming its target exactly.")
+      + "\n### Argument ###\n"
+      "Only when Next is a type, open_app or answer action: the text to type, the app name, or the answer. "
+      "For any other action write exactly: none\n"
+      "### Plan ###\n"
+      "The revised remaining plan as numbered steps.\n"
+      "Write nothing else.")
+
+
+# Recovery mode 'manager' (5.4): the S0 Manager's re-planning text (Mobile-Agent-v3.5, mobile_agent_v3_agent.Manager,
+# the branch with a plan: Historical Operations / Plan / Last Action / Important Notes / Potentially Stuck!), adapted
+# to the shared prefix: the user request, the actions and the screen are already above, so they are not repeated.
+# Its Plan's first item is the current sub-goal; B picks the action for it (the Next line).
+MANAGER_HEADS = ("### Thought ###", "### Historical Operations ###", "### Plan ###")
+
+
+def manager_instruction_text(k: int, reason: str, cands: bool = False, evidence=None, rejected=None,
+                             failed=None, plan: Optional[str] = None, last_action: Optional[str] = None) -> str:
+  why = RECOVERY_REASON_TEXT.get(reason, reason)
+  stuck = ""
+  if failed or evidence:
+    lines = [f"Attempt: {a} | Outcome: Failed" for a in (failed or [])] + list(evidence or [])
+    stuck = _lines_block("### Potentially Stuck! ###\nYou have encountered several failed attempts. Here are some "
+                         "logs:", lines)
+  return (
+      "### Your turn: manager ###\n"
+      "You are an agent who can operate an Android phone on behalf of a user. Your goal is to track progress and "
+      "devise high-level plans to achieve the user's requests. The image above is the current screen"
+      + (", and the screen element list above names the elements on it" if cands else "") + ".\n"
+      f"Problem found by the system: {escape_specials(why)}\n"
+      + ("### Plan ###\n" + escape_specials(" ".join(str(plan).split()))[:600] + "\n" if plan else "")
+      + ("### Last Action ###\n" + escape_specials(str(last_action))[:200] + "\n" if last_action else "")
+      + ("### Rejected proposal ###\n" + escape_specials(str(rejected))[:300] + "\n" if rejected else "")
+      + stuck
+      + "### Guidelines ###\n"
+      "1. Use the `open_app` action whenever you want to open an app, do not use the app drawer to open an app.\n"
+      "2. Use search to quickly find a file or entry with a specific name, if search function is applicable.\n"
+      "---\n"
+      "Carefully assess the current status and the provided screenshot. Check if the current plan needs to be "
+      "revised.\n Determine if the user request has been fully completed. If you are confident that no further "
+      "actions are required, mark the plan as \"Finished\" in your output. If the user request is not finished, "
+      "update the plan. If you are stuck with errors, think step by step about whether the overall plan needs to be "
+      "revised to address the error.\n"
+      "NOTE: 1. If the current situation prevents proceeding with the original plan or requires clarification from "
+      "the user, make reasonable assumptions and revise the plan accordingly. Act as though you are the user in such "
+      "cases. 2. If the first subgoal in plan has been completed, please update the plan in time according to the "
+      "screenshot and progress to ensure that the next subgoal is always the first item in the plan. 3. If the first "
+      "subgoal is not completed, please copy the previous round's plan or update the plan based on the completion "
+      "of the subgoal.\n"
+      "IMPORTANT: If the next steps require an `answer` action, make sure that there is a plan to perform the "
+      "`answer` action. In this case, you should not mark the plan as \"Finished\" unless the last action is "
+      "`answer`.\n"
+      "Provide your output in the following format, which contains three parts:\n\n"
+      "### Thought ###\n"
+      "An explanation of your rationale for the updated plan and current subgoal.\n\n"
+      "### Historical Operations ###\n"
+      "The subgoals completed so far.\n\n"
+      "### Plan ###\n"
+      "Please update or copy the existing plan according to the current page and progress. The first item is the "
+      "subgoal to do now; write it as one concrete action on the current screen (for example: click \"Save\").")
+
+
+def update_text_long(observation: str, status: str, next_: str, argument: Optional[str], plan: Optional[str]) -> str:
+  """A long-format Update (Observation, Status, Next, Argument, Plan) as A writes it; the staged text of a recovery
+  call (its Recovery Analysis / Manager thought is not part of it)."""
+  def one(x):
+    return " ".join(str(x or "").split())
+  return escape_specials(
+      f"### Observation ###\n{one(observation)}\n### Status ###\n{status}\n### Next ###\n{one(next_) or 'none'}\n"
+      f"### Argument ###\n{one(argument) if argument is not None else 'none'}\n"
+      f"### Plan ###\n{str(plan or 'unchanged').strip()}")
+
+
+# v5 recovery mode 'retry' (the v4 re-planning A call) for the v5 triggers: notes for the new reasons. The v4 notes
+# above are unchanged; 'evidence' lists what the system checked.
+REPAIR_NOTES.update({
+    "goal_mismatch": ("Re-check before ending: the system checked the request against what was done and found a "
+                      "condition that is not met: {evidence}. Write the action that fixes it."),
+    "wrong_app": ("The previous action did not reach the intended app: {evidence}. Write the action that opens the "
+                  "right app or screen."),
+    "no_progress": ("The last actions made no progress: {actions}. Do not repeat them; write a different action."),
+    "none_plan": ("The executor found that the planned action ({action}) does not fit the current screen. Write an "
+                  "action that fits this screen."),
+})
+RECOVERY_REASON_TEXT["completion_unclear"] = (
+    "The planner said the request is done, but the evidence does not establish completion. Look for the missing "
+    "evidence without undoing or changing what is already done, or complete what is still missing.")

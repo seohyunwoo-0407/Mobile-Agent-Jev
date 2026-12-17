@@ -53,6 +53,7 @@ class ReadoutOut:
     last_logits: Any         # torch.Tensor [vocab] float32 on CPU
     prefill_s: float
     kv: KVStats
+    p_build_s: float = 0.0   # v5: time spent building the step prefix P first (a_kv; not part of prefill_s)
 
 
 class Backend(Protocol):

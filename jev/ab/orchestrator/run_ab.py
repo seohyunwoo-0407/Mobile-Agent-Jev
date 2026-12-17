@@ -113,10 +113,12 @@ def build_parser() -> argparse.ArgumentParser:
   g.add_argument('--none-accept', type=float, default=0.9)
   g.add_argument('--app-q2', type=_bool, default=False,
                  help='v8: open_app without an Argument -> B picks the app from the app list (not masked)')
-  g.add_argument('--swipe-rule', choices=('v8', 'v9'), default='v8',
+  g.add_argument('--swipe-rule', choices=('v8', 'v9', 'v5'), default='v8',
                  help='v9 (2026-12-14): swipe from the centre of the scrollable region, 45%% of its size; no region '
-                      'or cannot scroll that way -> not made (A is told); notification shade opened -> Back')
-  g.add_argument('--swipe-names', choices=('finger', 'content'), default=None,
+                      'or cannot scroll that way -> not made (A is told); notification shade opened -> Back. '
+                      'v5: as v9, a sideways swipe needs a sideways scroller, and a swipe the screen cannot make is '
+                      'masked in Q1')
+  g.add_argument('--swipe-names', choices=('finger', 'content', 'finger_v5'), default=None,
                  help='v9 session override: swipe_up/down named by finger motion or by content (show_below/above)')
   g.add_argument('--a-note', type=_bool, default=None,
                  help='v9 session override: A\'s instruction has the rule about the system note (needs --progress)')
@@ -145,6 +147,32 @@ def build_parser() -> argparse.ArgumentParser:
   g.add_argument('--max-replans-per-step', type=int, default=1, help='v4 F2: re-planning A calls per step')
   g.add_argument('--subgoal-tracking', type=_bool, default=False,
                  help='v4 F3: Plan items pending / attempted / verified (B question + V check), shown to A')
+  # v5 (brief "v5"; all off by default = v4 / v9 behaviour; see jev/ab/orchestrator/agent_v5.py)
+  g.add_argument('--prefix-mode', choices=('legacy', 'shared'), default=None,
+                 help='v5 session override: shared = the step prefix P (trunk, screen, elements) is built first and '
+                      'A, V and the recovery call continue it')
+  g.add_argument('--action-check', type=_bool, default=False,
+                 help='v5 3.2: an operator tap / a type without a field already tried here without progress is not '
+                      'executed')
+  g.add_argument('--scroll-memory', type=_bool, default=False,
+                 help='v5 3.3: a swipe that no longer moves the list, or a third reversal, is masked; A is told')
+  g.add_argument('--none-policy', choices=('v9', 'classify'), default='v9',
+                 help='v5 3.4: classify = B is asked why it chose none and the cause picks the route')
+  g.add_argument('--input-fix', type=_bool, default=False,
+                 help='v5 3.5: text checks (headers, no field, extension field, text position)')
+  g.add_argument('--exec-verify', type=_bool, default=False,
+                 help='v5 4.1: CPU check of the previous action; a definite FAIL goes to A\'s note')
+  g.add_argument('--verify-policy', choices=('v4', 'v5'), default='v4',
+                 help='v5 4.2-4.4: request conditions checked by the CPU, the v5 completion question, held actions '
+                      'never executed')
+  g.add_argument('--recovery-mode', choices=('retry', 'reasoning', 'manager'), default='retry',
+                 help='v5 5.3/5.4: retry = A again with a note (v4); reasoning / manager = a recovery call on P')
+  g.add_argument('--recovery-per-episode', type=int, default=0,
+                 help='v5 5.5: recovery calls per episode (0 = no episode cap, v4)')
+  g.add_argument('--stuck-recovery', choices=('note', 'off', 'recovery'), default='note',
+                 help='v5: at the stuck limit: note (v4), off (end as stuck), recovery (a recovery call replaces A)')
+  g.add_argument('--slow-triggers', default='',
+                 help='v5 5.2: comma list of wrong_app, no_progress, none_plan')
   g.add_argument('--keep-ime-labels', default='Delete', help='comma-separated; "" = none')
   g.add_argument('--dry-run', action='store_true',
                  help='print tasks and step budgets (and /health if --engine-url); no device')
@@ -208,6 +236,8 @@ def session_overrides(args) -> dict:
     out['swipe_names'] = args.swipe_names
   if getattr(args, 'a_note', None) is not None:
     out['a_note'] = bool(args.a_note)
+  if getattr(args, 'prefix_mode', None):
+    out['prefix_mode'] = args.prefix_mode
   return out
 
 
@@ -251,6 +281,17 @@ def build_agent(args, env, client, rec, **extra):
                  reasoning_policy=getattr(args, 'reasoning_policy', 'off') or 'off',
                  max_replans_per_step=int(getattr(args, 'max_replans_per_step', 1)),
                  subgoal_tracking=bool(getattr(args, 'subgoal_tracking', False)),
+                 action_check=bool(getattr(args, 'action_check', False)),
+                 scroll_memory=bool(getattr(args, 'scroll_memory', False)),
+                 none_policy=getattr(args, 'none_policy', 'v9') or 'v9',
+                 input_fix=bool(getattr(args, 'input_fix', False)),
+                 exec_verify=bool(getattr(args, 'exec_verify', False)),
+                 verify_policy=getattr(args, 'verify_policy', 'v4') or 'v4',
+                 recovery_mode=getattr(args, 'recovery_mode', 'retry') or 'retry',
+                 recovery_per_episode=int(getattr(args, 'recovery_per_episode', 0) or 0),
+                 stuck_recovery=getattr(args, 'stuck_recovery', 'note') or 'note',
+                 slow_triggers=tuple(t.strip() for t in (getattr(args, 'slow_triggers', '') or '').split(',')
+                                     if t.strip()),
                  **replan_kwargs(args), **extra)
 
 
@@ -301,7 +342,8 @@ def run_with_env(args, paths, env, client, health, agent_extra=None, suite_hook=
           'replan_rules', 'replan_q1_threshold', 'replan_q2_threshold', 'replan_max_skip', 'app_q2', 'infeasible_guard', 'cascade', 'cascade_threshold', 'none_accept',
           'swipe_rule', 'q2_scroll', 'progress', 'stuck_limit', 'arg_reask', 'no_infeasible_steps', 'type_fix',
           'verify_mode', 'verify_events', 'verify_accept', 'reasoning_policy', 'max_replans_per_step',
-          'subgoal_tracking')},
+          'subgoal_tracking', 'action_check', 'scroll_memory', 'none_policy', 'input_fix', 'exec_verify',
+          'verify_policy', 'recovery_mode', 'recovery_per_episode', 'stuck_recovery', 'slow_triggers')},
       'n_family_tasks': len(all_names), 'selected_tasks': selected,
       'unseeded_tasks': unseeded, 'unseeded_predecessor_gaps': gaps,
       'suite': tasks_lib.describe_suite(suite),

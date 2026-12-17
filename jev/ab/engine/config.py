@@ -19,7 +19,11 @@ IMAGE_PREPROC_MODES = ("ma3_client", "raw")
 # screen; in S3 the screen KV that A computed is reused, so only the cands + question are new.
 B_CONTEXTS = ("trunk", "after_a")
 A_FORMATS = ("short", "long")      # v8 (2026-12-10); same as prompts.A_FORMATS
-SWIPE_NAME_MODES = ("finger", "content")   # v9 (2026-12-14)
+SWIPE_NAME_MODES = ("finger", "content", "finger_v5")   # v9 (2026-12-14); v5: finger names, clearer text
+# v5 (user, 2026-12-14, "v5" section 1.2): 'legacy' = the KV of the step prefix P (trunk, screen, screen elements) is
+# built only when a V call comes first in the step (v4); 'shared' = P is built first at every step (A's call), so A,
+# V and the recovery call of the step all continue the same P whatever other option is on.
+PREFIX_MODES = ("legacy", "shared")
 
 
 @dataclass
@@ -91,6 +95,8 @@ class EngineConfig:
     # v9 (user, 2026-12-14): A's instruction says how to read the code-written note about the previous action (sent
     # with run_a; it stands after the instruction, so the trunk is unchanged). Session override 'a_note'.
     a_note: bool = False
+    # v5 (user, 2026-12-14): PREFIX_MODES. Session override 'prefix_mode'.
+    prefix_mode: str = "legacy"
     # --- open sessions left behind by a killed client (review fix; matters for S3, where each open
     # session holds its trunk KV): on every open_session, sessions idle longer than
     # session_idle_ttl_s are closed, then the least recently used ones beyond max_sessions - 1.
@@ -118,6 +124,8 @@ class EngineConfig:
             raise ValueError(f"swipe_names must be one of {SWIPE_NAME_MODES}, got {self.swipe_names!r}")
         if self.a_note and self.a_format != "long":
             raise ValueError("a_note needs a_format 'long'")
+        if self.prefix_mode not in PREFIX_MODES:
+            raise ValueError(f"prefix_mode must be one of {PREFIX_MODES}, got {self.prefix_mode!r}")
         if int(self.max_sessions) < 1:
             raise ValueError("max_sessions must be >= 1")
         if float(self.session_idle_ttl_s) <= 0:
@@ -140,6 +148,7 @@ class SessionConfig:                     # per-session overrides of alphabet / q
     infeasible_guard: bool = False       # v8 (2026-12-10)
     swipe_names: str = "finger"          # v9 (2026-12-14)
     a_note: bool = False                 # v9 (2026-12-14)
+    prefix_mode: str = "legacy"          # v5 (2026-12-14)
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -153,11 +162,12 @@ class SessionConfig:                     # per-session overrides of alphabet / q
                              a_format=str(d.get("a_format", "short")),
                              a_cands=bool(d.get("a_cands", False)),
                              infeasible_guard=bool(d.get("infeasible_guard", False)),
-                             swipe_names=str(d.get("swipe_names", "finger")), a_note=bool(d.get("a_note", False)))
+                             swipe_names=str(d.get("swipe_names", "finger")), a_note=bool(d.get("a_note", False)),
+                             prefix_mode=str(d.get("prefix_mode", "legacy")))
 
 
 OVERRIDE_KEYS = ("alphabet", "q1_candidates", "reverse_check", "q2_none", "b_context", "q2_group_none", "a_format", "a_cands", "infeasible_guard",
-                 "swipe_names", "a_note")
+                 "swipe_names", "a_note", "prefix_mode")
 
 
 def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
@@ -170,7 +180,7 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
                        q2_none=bool(cfg.q2_none), b_context=str(cfg.b_context),
                        q2_group_none=bool(cfg.q2_group_none), a_format=str(cfg.a_format), a_cands=bool(cfg.a_cands),
                        infeasible_guard=bool(cfg.infeasible_guard), swipe_names=str(cfg.swipe_names),
-                       a_note=bool(cfg.a_note))
+                       a_note=bool(cfg.a_note), prefix_mode=str(cfg.prefix_mode))
     if ov.get("alphabet") is not None:
         sc.alphabet = str(ov["alphabet"])
     if ov.get("q1_candidates") is not None:
@@ -213,6 +223,10 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
         if not isinstance(ov["a_note"], bool):
             raise ValueError("a_note must be a boolean")
         sc.a_note = ov["a_note"]
+    if ov.get("prefix_mode") is not None:
+        if ov["prefix_mode"] not in PREFIX_MODES:
+            raise ValueError(f"prefix_mode must be one of {PREFIX_MODES}")
+        sc.prefix_mode = str(ov["prefix_mode"])
     if sc.a_note and sc.a_format != "long":
         raise ValueError("a_note needs a_format 'long' (the note rule is a sentence of the long A text)")
     return sc
@@ -220,4 +234,4 @@ def session_config(cfg: EngineConfig, overrides: dict | None) -> SessionConfig:
 
 __all__ = ["EngineConfig", "SessionConfig", "session_config", "J_ROOT", "BACKENDS",
            "Q1_CANDIDATE_MODES", "IMAGE_PREPROC_MODES", "OVERRIDE_KEYS", "B_CONTEXTS", "A_FORMATS",
-           "SWIPE_NAME_MODES"]
+           "SWIPE_NAME_MODES", "PREFIX_MODES"]

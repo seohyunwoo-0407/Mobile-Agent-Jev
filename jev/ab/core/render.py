@@ -38,7 +38,15 @@ INVALID_REASON_TEXT = {
     # v9 swipe rule
     "no_scroll_region": "this screen has no scrollable area",
     "cannot_scroll": "the screen cannot scroll further that way",
+    # v5 (user, 2026-12-14, "v5" sections 3.2 / 4.4)
+    "blocked_by_progress": "the same action on this screen made no progress before",
+    "held": "held by the check before a hard-to-undo action; the target may be wrong",
+    "none_unresolved": "no listed element matches and no other way was found",
+    "no_text_field": "this screen has no text field to type into; tap the keys on the screen instead",
 }
+# v5: how a type action placed its text in a field that already had text (execute.build_action type_intent)
+TYPE_INTENT_TEXT = {"prepend": " (at the start of its text)", "append": " (at the end of its text)",
+                    "replace": " (replacing its text)"}
 # v9: suffixes for how the action came about / what the harness did after it
 VIA_SUFFIX = {"fallback_operator": " [fallback]", "answer_on_done": " [done with answer]",
               "scroll_for_target": " [the target of the Next line is not on the screen]"}
@@ -198,6 +206,9 @@ def describe_action(rec: ActionRecord, h_region_kind: Optional[str] = None, swip
     text = f'type "{clean_argument(rec.argument)}"'
     if ref:
       text += f" into {ref}"
+    intent = (getattr(rec, "type_fix", None) or {}).get("intent")
+    if intent:
+      text += TYPE_INTENT_TEXT.get(intent, "")
   elif q1 in ("swipe_up", "swipe_down", "swipe_left", "swipe_right"):
     name = swipe_display_name(q1, swipe_names)
     if rec.swipe_rule == "top_edge":
