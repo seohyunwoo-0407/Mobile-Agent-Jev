@@ -61,11 +61,12 @@ STEP_KEYS = {'format', 'run', 'task', 'instance', 'attempt', 'episode_dir', 'ste
              'duration_s', 'timing', 'states', 'screen_used', 'screen', 'candidates', 'call_ids',
              'a', 'termination', 'q1', 'q2', 'argument_check', 'action', 'action_line',
              'argument_non_ascii', 'answers_so_far', 'commit', 'result', 'q2_none', 'outcome',
-             'policy', 'app_question', 'progress', 'v4', 'v5'}
+             'policy', 'app_question', 'progress', 'v4', 'v5', 'v6'}
 TIMING_KEYS = {'gap_s', 'extra_settle_s', 'state_before_s', 'reread_s', 'extract_s', 'stage_s',
                'plan_q1_s', 'plan_q2_s', 'a_s', 'q1_s', 'q2_s', 'app_s', 'op_s', 'execute_s', 'wait_s',
                'state_after_s', 'commit_s', 'record_s', 'a_retry_s', 'arg_s', 'scroll_s', 'shade_back_s',
-               'verify_s', 'repair_s', 'subgoal_s', 'recover_s', 'none_cause_s'}
+               'verify_s', 'repair_s', 'subgoal_s', 'recover_s', 'none_cause_s',
+               'reobserve_s', 'recheck_s'}
 TREE_KEYS = {'format', 'run', 'task', 'instance', 'attempt', 'step', 'kind', 't_request',
              't_return', 'wait_to_stabilize', 'screenshot', 'pixels_shape', 'pixels_sha256',
              'n_windows', 'n_forest_nodes', 'forest', 'forest_pb_b64', 'ui_elements'}

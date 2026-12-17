@@ -173,6 +173,9 @@ def build_parser() -> argparse.ArgumentParser:
                  help='v5: at the stuck limit: note (v4), off (end as stuck), recovery (a recovery call replaces A)')
   g.add_argument('--slow-triggers', default='',
                  help='v5 5.2: comma list of wrong_app, no_progress, none_plan')
+  g.add_argument('--transition-policy', choices=('v5', 'shadow', 'v6'), default='v5',
+                 help='v6: what blocks an action and counts as no progress: v5 (same screen + action), v6 (executed '
+                      'transitions, confirmed progress, cycles, checked delivery), shadow (v5 decides, v6 is logged)')
   g.add_argument('--keep-ime-labels', default='Delete', help='comma-separated; "" = none')
   g.add_argument('--dry-run', action='store_true',
                  help='print tasks and step budgets (and /health if --engine-url); no device')
@@ -292,6 +295,7 @@ def build_agent(args, env, client, rec, **extra):
                  stuck_recovery=getattr(args, 'stuck_recovery', 'note') or 'note',
                  slow_triggers=tuple(t.strip() for t in (getattr(args, 'slow_triggers', '') or '').split(',')
                                      if t.strip()),
+                 transition_policy=getattr(args, 'transition_policy', 'v5') or 'v5',
                  **replan_kwargs(args), **extra)
 
 
@@ -343,7 +347,8 @@ def run_with_env(args, paths, env, client, health, agent_extra=None, suite_hook=
           'swipe_rule', 'q2_scroll', 'progress', 'stuck_limit', 'arg_reask', 'no_infeasible_steps', 'type_fix',
           'verify_mode', 'verify_events', 'verify_accept', 'reasoning_policy', 'max_replans_per_step',
           'subgoal_tracking', 'action_check', 'scroll_memory', 'none_policy', 'input_fix', 'exec_verify',
-          'verify_policy', 'recovery_mode', 'recovery_per_episode', 'stuck_recovery', 'slow_triggers')},
+          'verify_policy', 'recovery_mode', 'recovery_per_episode', 'stuck_recovery', 'slow_triggers',
+          'transition_policy')},
       'n_family_tasks': len(all_names), 'selected_tasks': selected,
       'unseeded_tasks': unseeded, 'unseeded_predecessor_gaps': gaps,
       'suite': tasks_lib.describe_suite(suite),

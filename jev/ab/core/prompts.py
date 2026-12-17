@@ -722,6 +722,8 @@ RECOVERY_REASON_TEXT = {
     "no_progress": "The last actions made no progress on the screen.",
     "none_plan": "The executor found that the planned action does not fit the current screen.",
     "stuck": "The last actions made no progress on the screen.",
+    # v6 (agent transition_policy)
+    "effect_mismatch": "The previous delete or send changed another item than the intended one.",
 }
 
 
@@ -842,6 +844,9 @@ REPAIR_NOTES.update({
     "no_progress": ("The last actions made no progress: {actions}. Do not repeat them; write a different action."),
     "none_plan": ("The executor found that the planned action ({action}) does not fit the current screen. Write an "
                   "action that fits this screen."),
+    # v6 (agent transition_policy)
+    "effect_mismatch": ("The last delete or send changed something else than intended: {evidence}. Look at what the "
+                        "screen shows now before deleting or sending anything again."),
 })
 RECOVERY_REASON_TEXT["completion_unclear"] = (
     "The planner said the request is done, but the evidence does not establish completion. Look for the missing "

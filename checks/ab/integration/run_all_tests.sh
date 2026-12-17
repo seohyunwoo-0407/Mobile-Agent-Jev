@@ -17,7 +17,7 @@ run() {  # name py script [env...]
   echo "$name rc=$rc wall=$(( $(date +%s) - t0 ))s" | tee -a "$OUT/summary.txt"
 }
 quick() {
-  for t in test_candidates_regression test_candidates_fixes test_candidate_stats test_render_prompts test_actions_labels test_parse_a test_review_fixes; do
+  for t in test_candidates_regression test_candidates_fixes test_candidate_stats test_render_prompts test_actions_labels test_parse_a test_review_fixes test_transitions; do
     run "core_${t}_mpy" $MPY jev/ab/tests/core/$t.py CUDA_VISIBLE_DEVICES=
     run "core_${t}_apy" $APY jev/ab/tests/core/$t.py
   done
@@ -27,6 +27,7 @@ quick() {
   done
   run orch_unit_apy $APY jev/ab/tests/orchestrator/test_orchestrator_unit.py
   run orch_v5_unit_apy $APY jev/ab/tests/orchestrator/test_agent_v5_unit.py
+  run orch_v6_fake_world_apy $APY jev/ab/tests/orchestrator/test_agent_v6_fake_world.py
 }
 slow() {
   run core_test_tokens_mpy $MPY jev/ab/tests/core/test_tokens.py CUDA_VISIBLE_DEVICES= HF_HUB_OFFLINE=1 &

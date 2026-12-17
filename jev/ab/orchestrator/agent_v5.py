@@ -43,7 +43,7 @@ VERIFY_POLICIES = ('v4', 'v5')
 RECOVERY_MODES = ('retry', 'reasoning', 'manager')
 STUCK_RECOVERIES = ('note', 'off', 'recovery')
 SLOW_TRIGGERS = ('wrong_app', 'no_progress', 'none_plan')
-REPLACE_A_REASONS = ('wrong_app', 'no_progress', 'stuck')
+REPLACE_A_REASONS = ('wrong_app', 'no_progress', 'stuck', 'effect_mismatch')   # the last one: v6 only
 SWIPES = ('swipe_up', 'swipe_down', 'swipe_left', 'swipe_right')
 OPPOSITE = {'swipe_up': 'swipe_down', 'swipe_down': 'swipe_up', 'swipe_left': 'swipe_right',
             'swipe_right': 'swipe_left'}
@@ -388,6 +388,8 @@ class V5Mixin:
       self._repair_keys.add(key)
       if reason == 'wrong_app':
         note = prompts_lib.repair_note_text('wrong_app', evidence='; '.join(v5['facts']) or 'wrong app in front')
+      elif reason == 'effect_mismatch':
+        note = prompts_lib.repair_note_text('effect_mismatch', evidence='; '.join(v5['facts']))
       else:
         note = prompts_lib.repair_note_text('stuck' if reason == 'stuck' else 'no_progress',
                                             actions='; '.join(acts) or 'the same actions')

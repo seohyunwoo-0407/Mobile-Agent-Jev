@@ -43,6 +43,10 @@ INVALID_REASON_TEXT = {
     "held": "held by the check before a hard-to-undo action; the target may be wrong",
     "none_unresolved": "no listed element matches and no other way was found",
     "no_text_field": "this screen has no text field to type into; tap the keys on the screen instead",
+    # v6 (user, 2026-12-17; orchestrator.agent_v6)
+    "target_stale": "the screen changed before it could be made",
+    "risky_resend": "it was already sent once for this item; check whether it took effect",
+    "held_mismatch": "held: the action before it changed another item than intended",
 }
 # v5: how a type action placed its text in a field that already had text (execute.build_action type_intent)
 TYPE_INTENT_TEXT = {"prepend": " (at the start of its text)", "append": " (at the end of its text)",

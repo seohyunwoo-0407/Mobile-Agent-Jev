@@ -33,6 +33,7 @@ from jev.ab.core.prompts import PROMPT_VERSION
 from jev.ab.core.types import AFields, BDecision
 from jev.ab.orchestrator import execute as execute_lib
 from jev.ab.orchestrator.agent_v5 import V5Mixin
+from jev.ab.orchestrator.agent_v6 import V6_REFUSED, V6Mixin
 
 V5_REFUSED = ('held', 'blocked_by_progress', 'no_text_field')   # v5: not executed by a check -> no progress
 
@@ -103,7 +104,7 @@ def screen_signature(sc) -> str:
   return hashlib.sha1(blob.encode('utf-8')).hexdigest()[:16]
 
 
-class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
+class AbAgent(V6Mixin, V5Mixin, base_agent.EnvironmentInteractingAgent):
   """A->B loop agent.  `client` has the jev.ab.engine.client.EngineClient interface."""
 
   def __init__(self, env, client, recorder, *, name: str = 'ab_v2',
@@ -123,7 +124,7 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
                action_check: bool = False, scroll_memory: bool = False, none_policy: str = 'v9',
                input_fix: bool = False, verify_policy: str = 'v4', exec_verify: bool = False,
                recovery_mode: str = 'retry', recovery_per_episode: int = 0, stuck_recovery: str = 'note',
-               slow_triggers=()):
+               slow_triggers=(), transition_policy: str = 'v5'):
     super().__init__(env, name=name, transition_pause=None)
     if type_mode not in ('auto', 'always_tap'):
       raise ValueError(f'type_mode must be auto or always_tap, got {type_mode!r}')
@@ -212,6 +213,8 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
                   input_fix=input_fix, verify_policy=verify_policy, exec_verify=exec_verify,
                   recovery_mode=recovery_mode, recovery_per_episode=recovery_per_episode,
                   stuck_recovery=stuck_recovery, slow_triggers=slow_triggers)
+    # v6 (user, 2026-12-17, Notion "v6"): see agent_v6 ('v5' = off)
+    self._v6_init(transition_policy)
     # chrome_init(agent) replaces the upstream Chrome first-run handling (tests only).
     self._chrome_init = chrome_init
     self._sleep = sleep
@@ -243,6 +246,7 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
     self._prev_sc = None                               # v4: the previous step's screen (transition facts)
     self._prev_app_label = None                        # v4: the app a launcher tap meant to open
     self._v5_reset()                                   # v5
+    self._v6_reset()                                   # v6 (with policy 'v6' self._progress is the v6 tracker)
 
   def close_session(self, reason: str = '') -> None:
     """Closes the open engine session; a failure is recorded, never raised."""
@@ -354,6 +358,8 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
       sc = self._extract(forest_dict)
       tm['reread_s'] = _r6(time.perf_counter() - t1)
       used = 'before_reread'
+    if self._v6_on():
+      state, forest_dict, sc, used = self._v6_look(st, state, forest_dict, sc, used)
     st['screen_used'] = used
     screen_png = st['states'][used]['_abs_screen']
     cands = list(sc.candidates)
@@ -379,7 +385,7 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
     self._cur_prog = None
     if self.progress:
       ui_sig = progress_lib.ui_signature(forest_dict, screen_wh, pixels=getattr(state, 'pixels', None))
-      closed = self._progress.observe(ui_sig)
+      closed = self._v6_close(st, ui_sig, sc) if self._v6_on() else self._progress.observe(ui_sig)
       a_note = self._progress.note_lines()
       prog = {'ui_sig': ui_sig, 'prev': ({k: closed[k] for k in ('step', 'key', 'unchanged', 'count', 'new_screen',
                                                                  'no_progress', 'refused', 'post_action')}
@@ -395,6 +401,8 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
       a_note = list(a_note) + list(v4['facts'])
     # v5: execution check of the previous action, scroll memory, slow-path trigger (notes go to A)
     v5 = self._v5_begin(st, s, goal, sc, sig)
+    if self._v6_on():
+      self._v6_trigger(st, v5)
     a_note = list(a_note) + self._v5_note(v5)
     if self.progress and self.stuck_limit > 0 and self._cur_prog['stuck_run'] >= self.stuck_limit:
       if self.stuck_recovery == 'note':
@@ -592,6 +600,8 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
                                    type_mode=self.type_mode, invalid_reason=invalid,
                                    next_text=next_text, swipe_rule=self.swipe_rule, type_fix=self.type_fix,
                                    type_intent=t_intent, retype_own_only=self.input_fix)
+    if self._v6_on():
+      self._v6_before_execute(st, s, sc, rec, target)
     q2_none = rec.invalid_reason == 'q2_none'
     st['q2_none'] = q2_none
     st['outcome'] = ('q2_none' if q2_none else 'executed' if rec.json_action is not None
@@ -604,7 +614,7 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
     if rec.q1 == 'answer' and execute_lib.answer_is_set(self.env, rec.argument):
       self.answers.append(rec.argument)
     t0 = time.perf_counter()
-    if not q2_none:   # v4: nothing was done on the device, so there is nothing to wait for
+    if not q2_none and rec.invalid_reason != 'target_stale':   # v4: nothing was done on the device, so there is nothing to wait for
       self._sleep(self.wait_after_action_seconds)
     tm['wait_s'] = _r6(time.perf_counter() - t0)
     self._last_action_end = time.time()
@@ -645,9 +655,13 @@ class AbAgent(V5Mixin, base_agent.EnvironmentInteractingAgent):
       ident = progress_lib.element_ident(target, rec.tap if target is None else None)
       key = progress_lib.action_key(rec.q1, ident, rec.argument, rec.app_name)
       refused = rec.invalid_reason if rec.invalid_reason in (
-          ('no_scroll_region', 'cannot_scroll') + (V5_REFUSED if self._v5_on() else ())) else None
-      self._progress.add(s, self._cur_prog['ui_sig'], key, rec.q1, line, bool(rec.executed), refused=refused,
-                         post_action=rec.post_action)
+          ('no_scroll_region', 'cannot_scroll') + (V5_REFUSED if self._v5_on() else ())
+          + (V6_REFUSED if self._v6_on() else ())) else None
+      if self._v6_on():
+        self._v6_add(st, s, self._cur_prog['ui_sig'], key, line, rec, target, sc, refused)
+      else:
+        self._progress.add(s, self._cur_prog['ui_sig'], key, rec.q1, line, bool(rec.executed), refused=refused,
+                           post_action=rec.post_action)
       self._cur_prog['key'] = key
 
     # 9. commit (on the plan path the staged Update is the code-written one)

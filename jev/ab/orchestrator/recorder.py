@@ -241,7 +241,8 @@ class AbRecorder:
             'state_after_s', 'commit_s', 'record_s',
             'a_retry_s', 'arg_s', 'scroll_s', 'shade_back_s',    # v9
             'verify_s', 'repair_s', 'subgoal_s',                   # v4 (verification / re-planning / sub-goals)
-            'recover_s', 'none_cause_s')},                         # v5 (recovery call, B's none-cause question)
+            'recover_s', 'none_cause_s',                           # v5 (recovery call, B's none-cause question)
+            'reobserve_s', 'recheck_s')},                          # v6 (second look; fresh read before a risky tap)
         'states': {'before': None, 'before_reread': None, 'after': None},
         'screen_used': None,
         'screen': None,
@@ -257,6 +258,7 @@ class AbRecorder:
         'progress': None,      # v9: revisit detection (agent progress): note to A, blocked keys, stuck run
         'v4': None,            # v4 features (agent verify_mode / reasoning_policy / subgoal_tracking)
         'v5': None,            # v5 (agent v5 options: execution / goal checks, recovery, input and scroll checks)
+        'v6': None,            # v6 (agent transition_policy): outcome of the last action, progress, blocked, attempt
         'q2_none': False,      # v4: B's Q2 chose 'none of the elements above matches' (no device action)
         'outcome': None,       # v4: 'executed' | 'not_executed' | 'q2_none' | 'terminated'
         'action': None,
